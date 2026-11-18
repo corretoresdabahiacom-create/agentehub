@@ -1,6 +1,7 @@
 import { Route, Routes } from 'react-router';
 import { Layout } from './components/Layout';
-import { ProtectedRoute, PublicOnly } from './components/Guards';
+import AdminPage from './pages/AdminPage';
+import { AdminOnly, ProtectedRoute, PublicOnly } from './components/Guards';
 import { LoginPage, SignupPage } from './pages/Auth';
 import AgentPage from './pages/AgentPage';
 import BuilderEditPage from './pages/BuilderEditPage';
@@ -34,6 +35,9 @@ export default function App() {
           <Route path="builder" element={<BuilderPage />} />
           <Route path="builder/:id" element={<BuilderEditPage />} />
           <Route path="profile" element={<ProfilePage />} />
+          <Route element={<AdminOnly />}>
+            <Route path="admin" element={<AdminPage />} />
+          </Route>
           <Route path="teams" element={<TeamsPage />} />
           <Route path="teams/:workspaceId" element={<TeamPage />} />
           <Route path="runs" element={<RunsPage />} />

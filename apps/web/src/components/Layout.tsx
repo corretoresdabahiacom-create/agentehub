@@ -58,6 +58,11 @@ export function Layout() {
       <NavLink to="/app" className={link} onClick={() => setOpen(false)}>
         {t('nav.dashboard')}
       </NavLink>
+      {user?.user.platformRole === 'admin' && (
+        <NavLink to="/admin" className={link} onClick={() => setOpen(false)}>
+          {t('nav.admin')}
+        </NavLink>
+      )}
       <button
         type="button"
         className="rounded-md px-3 py-2 text-left text-sm font-medium text-[var(--text-muted)] hover:text-[var(--text)] disabled:opacity-50"

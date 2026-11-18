@@ -2,6 +2,7 @@ import { useTranslation } from 'react-i18next';
 import { Link, useParams } from 'react-router';
 import { categoryName, DemoBadge } from '../components/AgentBits';
 import { InstallPanel } from '../components/InstallPanel';
+import { ReportPanel } from '../components/ReportPanel';
 import { SharePanel } from '../components/SharePanel';
 import { TemplatePanel } from '../components/TemplatePanel';
 import { RunForm } from '../components/RunForm';
@@ -109,6 +110,7 @@ export default function AgentPage() {
         <div className="space-y-4">
           <InstallPanel agent={agent} />
           <SharePanel slug={agent.slug} name={agent.name} />
+          {!agent.isDemo && <ReportPanel slug={agent.slug} />}
           {agent.allowTemplate && !agent.isDemo && <TemplatePanel slug={agent.slug} />}
           {me.data && !agent.isDemo && (
             <RunForm

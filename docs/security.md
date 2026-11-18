@@ -62,3 +62,12 @@ Riscos conhecidos: leituras públicas não têm rate limit próprio (uma escrita
 - **Páginas SEO (`/p/:slug`):** todo texto dinâmico é escapado como entidade HTML; JSON-LD escapa `<`; CSP própria (`default-src 'none'; style-src 'self'`), sem scripts; só agentes públicos+publicados (404 igual para inexistente/privado/rascunho). `ref` só é repassado se tiver o formato do código.
 - **Referral:** atribuição no cadastro com código desconhecido/malformado ignorada em silêncio (sem enumeração); índices únicos parciais impedem duplicar o mesmo indicado; conversão só por execução realmente concluída; a resposta ao indicador traz apenas contadores.
 - **Modelos:** copiar exige login, ser membro do workspace de destino, agente público publicado com `allow_template=1`; a cópia nasce privada e em rascunho, no limite de agentes do usuário.
+
+## Fase 6 — Administração
+
+- Todas as rotas `/api/admin/*` passam por `requireAuth` + `requirePlatformAdmin` (401 sem sessão, 403 sem papel). O link do menu e a rota `/admin` no front são só conveniência; a decisão é sempre do servidor.
+- O papel admin é gravado apenas por SQL via Wrangler (credencial Cloudflare do operador). Nenhum endpoint o concede; o cadastro ignora o campo.
+- Ações de escrita do admin têm rate limit (`admin:write:<uid>`, 300/10 min) e são auditadas (`admin.*`); metadados de auditoria rejeitam chaves sensíveis. Listagens nunca retornam hash de senha, tokens ou segredos.
+- Admins e a própria conta não podem ser suspensos pelo painel (409 `admin_protected` / `self_action`). Suspender usuário revoga todas as sessões.
+- `monetization_enabled` não pode ser ligada (422 `flag_locked`).
+- Denúncias: autenticadas, rate limit, uma por usuário/agente; detalhes são texto puro (React escapa na exibição).

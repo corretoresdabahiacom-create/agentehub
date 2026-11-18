@@ -30,7 +30,18 @@ export type AuditAction =
   | 'invite.accept'
   | 'member.role_change'
   | 'member.remove'
-  | 'member.quota_set';
+  | 'member.quota_set'
+  | 'agent.report'
+  | 'admin.user_suspend'
+  | 'admin.user_reactivate'
+  | 'admin.agent_suspend'
+  | 'admin.agent_restore'
+  | 'admin.report_resolve'
+  | 'admin.review_hide'
+  | 'admin.review_show'
+  | 'admin.category_create'
+  | 'admin.category_update'
+  | 'admin.flag_set';
 
 const FORBIDDEN_KEYS = /pass(word)?|secret|token|authorization|cookie|pepper|hash/i;
 

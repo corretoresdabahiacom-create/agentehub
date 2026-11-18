@@ -1,3 +1,4 @@
+import { requireFlag } from '../lib/flags';
 import {
   agentBodySchema,
   fromTemplateSchema,
@@ -478,6 +479,14 @@ myAgentsRoutes.post('/:id/publish', async (c) => {
       );
     if (ctx.role !== 'owner' && ctx.role !== 'admin')
       throw new HttpError(403, 'forbidden', 'Only owners and admins can share with the workspace');
+  }
+  if (body.visibility === 'public') {
+    await requireFlag(
+      db,
+      'public_publishing_open',
+      'publishing_disabled',
+      'Public publishing is temporarily closed',
+    );
   }
   if (body.visibility === 'public' && body.confirmPublic !== true) {
     throw new HttpError(

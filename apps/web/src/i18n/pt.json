@@ -15,7 +15,8 @@
     "builder": "Construtor",
     "runs": "Execuções",
     "teams": "Equipes",
-    "profile": "Perfil"
+    "profile": "Perfil",
+    "admin": "Admin"
   },
   "landing": {
     "title": "Agentes que executam tarefas — sob o seu controle",
@@ -99,7 +100,14 @@
     "owner_protected": "O proprietário não pode ser alterado nem removido.",
     "personal_workspace": "Esta ação só existe em workspaces de empresa.",
     "handle_taken": "Este identificador já está em uso.",
-    "handle_required": "Escolha um identificador antes de tornar o perfil público."
+    "handle_required": "Escolha um identificador antes de tornar o perfil público.",
+    "already_reported": "Você já denunciou este agente.",
+    "executions_disabled": "As execuções estão temporariamente desativadas pelos administradores.",
+    "publishing_disabled": "A publicação pública está temporariamente fechada.",
+    "self_action": "Você não pode fazer isso com a própria conta.",
+    "admin_protected": "Contas de admin não podem ser suspensas aqui.",
+    "flag_locked": "Esta flag não pode ser alterada.",
+    "slug_taken": "Este slug já está em uso."
   },
   "dashboard": {
     "welcome": "Olá, {{name}}",
@@ -513,5 +521,105 @@
     "note": "Compartilhe este link. Contamos só as contas criadas por ele e quais concluíram uma execução real. Não há créditos, recompensas nem e-mails.",
     "link": "Link de indicação",
     "stats": "Contas criadas: {{signups}} · Concluíram uma execução: {{converted}}"
+  },
+  "report": {
+    "open": "Denunciar este agente",
+    "title": "Denunciar este agente",
+    "reason": "Motivo",
+    "details": "Detalhes (opcional)",
+    "submit": "Enviar denúncia",
+    "sent": "Obrigado. Sua denúncia foi enviada aos moderadores.",
+    "reasons": {
+      "spam": "Spam",
+      "malicious": "Malicioso ou inseguro",
+      "misleading": "Enganoso",
+      "copyright": "Direitos autorais",
+      "other": "Outro"
+    }
+  },
+  "admin": {
+    "title": "Administração",
+    "empty": "Nada por aqui ainda.",
+    "all": "Todos",
+    "on": "Ligada",
+    "off": "Desligada",
+    "suspend": "Suspender",
+    "reactivate": "Reativar",
+    "restore": "Restaurar",
+    "suspendAgent": "Suspender agente",
+    "dismiss": "Dispensar",
+    "hide": "Ocultar",
+    "addCategory": "Adicionar categoria",
+    "logFilter": "Filtro de logs",
+    "metricsNote": "Contagens de registros reais, geradas {{time}}.",
+    "flagsNote": "As flags valem na hora. A cobrança fica travada desligada: não existe fluxo de cobrança.",
+    "flagLocked": "Travada desligada",
+    "quotaDay": "Hoje (UTC): {{day}}",
+    "tab": {
+      "overview": "Visão geral",
+      "users": "Usuários",
+      "organizations": "Empresas",
+      "agents": "Agentes",
+      "reports": "Denúncias",
+      "reviews": "Avaliações",
+      "categories": "Categorias",
+      "flags": "Flags",
+      "logs": "Logs de segurança",
+      "quotas": "Cotas"
+    },
+    "m": {
+      "users": "Usuários",
+      "newUsers": "Novos (7 dias)",
+      "suspendedUsers": "Usuários suspensos",
+      "companies": "Empresas",
+      "agentsPublished": "Agentes publicados",
+      "agentsSuspended": "Agentes suspensos",
+      "installs": "Instalações ativas",
+      "openReports": "Denúncias abertas",
+      "executions": "Execuções (total)",
+      "completed7d": "Concluídas (7 dias)",
+      "failed7d": "Falhas (7 dias)",
+      "executionsToday": "Execuções hoje",
+      "failureReasons": "Principais falhas (7 dias)"
+    },
+    "quota": {
+      "executions": "Execuções hoje: {{used}} de {{max}} (plataforma)",
+      "signups": "Cadastros hoje: {{used}} de {{max}}",
+      "logins": "Logins hoje: {{used}} de {{max}}",
+      "perWorkspace": "Por workspace: {{max}} execuções/dia",
+      "perUser": "Por usuário: {{max}} execuções/dia",
+      "members": "Cotas por membro configuradas: {{count}}"
+    },
+    "col": {
+      "email": "E-mail",
+      "role": "Papel",
+      "status": "Status",
+      "workspaces": "Workspaces",
+      "executions": "Execuções",
+      "createdAt": "Criado",
+      "lastLoginAt": "Último login",
+      "name": "Nome",
+      "members": "Membros",
+      "visibility": "Visibilidade",
+      "creatorEmail": "Criador",
+      "installs": "Instalações",
+      "openReports": "Denúncias abertas",
+      "agentName": "Agente",
+      "reason": "Motivo",
+      "details": "Detalhes",
+      "reporterEmail": "Denunciante",
+      "rating": "Nota",
+      "body": "Texto",
+      "authorEmail": "Autor",
+      "slug": "Slug",
+      "nameEn": "Nome (EN)",
+      "namePt": "Nome (PT)",
+      "sortOrder": "Ordem",
+      "agents": "Agentes",
+      "action": "Ação",
+      "actorEmail": "Autor",
+      "targetType": "Alvo",
+      "targetId": "Id do alvo"
+    }
   }
 }

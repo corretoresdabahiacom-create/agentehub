@@ -15,7 +15,8 @@
     "builder": "Builder",
     "runs": "Runs",
     "teams": "Teams",
-    "profile": "Profile"
+    "profile": "Profile",
+    "admin": "Admin"
   },
   "landing": {
     "title": "Agents that execute tasks — under your control",
@@ -99,7 +100,14 @@
     "owner_protected": "The owner cannot be changed or removed.",
     "personal_workspace": "This action is only available in company workspaces.",
     "handle_taken": "This handle is already taken.",
-    "handle_required": "Choose a handle before making your profile public."
+    "handle_required": "Choose a handle before making your profile public.",
+    "already_reported": "You already reported this agent.",
+    "executions_disabled": "Executions are temporarily disabled by the administrators.",
+    "publishing_disabled": "Public publishing is temporarily closed.",
+    "self_action": "You cannot do this to your own account.",
+    "admin_protected": "Admin accounts cannot be suspended here.",
+    "flag_locked": "This flag cannot be changed.",
+    "slug_taken": "This slug is already in use."
   },
   "dashboard": {
     "welcome": "Welcome, {{name}}",
@@ -513,5 +521,105 @@
     "note": "Share this link. We only count accounts created through it and which of them completed a real run. There are no credits, rewards or emails.",
     "link": "Referral link",
     "stats": "Accounts created: {{signups}} · Completed a run: {{converted}}"
+  },
+  "report": {
+    "open": "Report this agent",
+    "title": "Report this agent",
+    "reason": "Reason",
+    "details": "Details (optional)",
+    "submit": "Send report",
+    "sent": "Thanks. Your report was sent to the moderators.",
+    "reasons": {
+      "spam": "Spam",
+      "malicious": "Malicious or unsafe",
+      "misleading": "Misleading",
+      "copyright": "Copyright",
+      "other": "Other"
+    }
+  },
+  "admin": {
+    "title": "Administration",
+    "empty": "Nothing here yet.",
+    "all": "All",
+    "on": "On",
+    "off": "Off",
+    "suspend": "Suspend",
+    "reactivate": "Reactivate",
+    "restore": "Restore",
+    "suspendAgent": "Suspend agent",
+    "dismiss": "Dismiss",
+    "hide": "Hide",
+    "addCategory": "Add category",
+    "logFilter": "Log filter",
+    "metricsNote": "Counts from real records, generated {{time}}.",
+    "flagsNote": "Flags take effect immediately. Billing stays locked off: no billing flow exists.",
+    "flagLocked": "Locked off",
+    "quotaDay": "Today (UTC): {{day}}",
+    "tab": {
+      "overview": "Overview",
+      "users": "Users",
+      "organizations": "Companies",
+      "agents": "Agents",
+      "reports": "Reports",
+      "reviews": "Reviews",
+      "categories": "Categories",
+      "flags": "Flags",
+      "logs": "Security logs",
+      "quotas": "Quotas"
+    },
+    "m": {
+      "users": "Users",
+      "newUsers": "New (7 days)",
+      "suspendedUsers": "Suspended users",
+      "companies": "Companies",
+      "agentsPublished": "Published agents",
+      "agentsSuspended": "Suspended agents",
+      "installs": "Active installs",
+      "openReports": "Open reports",
+      "executions": "Runs (total)",
+      "completed7d": "Completed (7 days)",
+      "failed7d": "Failed (7 days)",
+      "executionsToday": "Runs today",
+      "failureReasons": "Top failure reasons (7 days)"
+    },
+    "quota": {
+      "executions": "Runs today: {{used}} of {{max}} (platform)",
+      "signups": "Signups today: {{used}} of {{max}}",
+      "logins": "Logins today: {{used}} of {{max}}",
+      "perWorkspace": "Per workspace: {{max}} runs/day",
+      "perUser": "Per user: {{max}} runs/day",
+      "members": "Per-member quotas configured: {{count}}"
+    },
+    "col": {
+      "email": "E-mail",
+      "role": "Role",
+      "status": "Status",
+      "workspaces": "Workspaces",
+      "executions": "Runs",
+      "createdAt": "Created",
+      "lastLoginAt": "Last login",
+      "name": "Name",
+      "members": "Members",
+      "visibility": "Visibility",
+      "creatorEmail": "Creator",
+      "installs": "Installs",
+      "openReports": "Open reports",
+      "agentName": "Agent",
+      "reason": "Reason",
+      "details": "Details",
+      "reporterEmail": "Reporter",
+      "rating": "Rating",
+      "body": "Text",
+      "authorEmail": "Author",
+      "slug": "Slug",
+      "nameEn": "Name (EN)",
+      "namePt": "Name (PT)",
+      "sortOrder": "Order",
+      "agents": "Agents",
+      "action": "Action",
+      "actorEmail": "Actor",
+      "targetType": "Target",
+      "targetId": "Target id"
+    }
   }
 }

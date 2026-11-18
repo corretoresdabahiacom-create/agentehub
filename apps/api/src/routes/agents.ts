@@ -1,4 +1,5 @@
 import {
+  reportSchema,
   catalogQuerySchema,
   installSchema,
   REVIEW_QUALIFYING_DAYS,
@@ -460,6 +461,42 @@ agentsRoutes.delete('/:slug/favorite', requireAuth, async (c) => {
     .bind(a.user.id, agent.id)
     .run();
   return c.json({ favorited: false });
+});
+
+/** Denúncia de agente público (uma por usuário e agente; vai para a fila de moderação do admin). */
+agentsRoutes.post('/:slug/report', requireAuth, async (c) => {
+  const a = c.var.auth!;
+  const body = await parseJson(c, reportSchema);
+  const db = c.env.DB;
+  const rl = await rateLimit(db, `report:${a.user.id}`, 10, 3600);
+  if (!rl.allowed) {
+    throw new HttpError(429, 'rate_limited', 'Too many reports', undefined, {
+      'Retry-After': String(rl.retryAfterSec),
+    });
+  }
+  const agent = await db
+    .prepare(`SELECT a.id FROM agents a WHERE a.slug = ? AND ${VISIBLE}`)
+    .bind(c.req.param('slug'))
+    .first<{ id: string }>();
+  if (!agent) throw new HttpError(404, 'not_found');
+  const id = crypto.randomUUID();
+  const res = await db
+    .prepare(
+      `INSERT OR IGNORE INTO agent_reports (id, agent_id, reporter_user_id, reason, details, status, created_at)
+       VALUES (?1, ?2, ?3, ?4, ?5, 'open', ?6)`,
+    )
+    .bind(id, agent.id, a.user.id, body.reason, body.details ?? null, Date.now())
+    .run();
+  if (res.meta.changes !== 1)
+    throw new HttpError(409, 'already_reported', 'You already reported this agent');
+  await audit(getDb(db), {
+    action: 'agent.report',
+    actorUserId: a.user.id,
+    targetType: 'agent',
+    targetId: agent.id,
+    metadata: { reason: body.reason },
+  });
+  return c.json({ id }, 201);
 });
 
 agentsRoutes.put('/:slug/review', requireAuth, async (c) => {

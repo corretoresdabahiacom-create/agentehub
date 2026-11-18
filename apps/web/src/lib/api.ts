@@ -1,4 +1,5 @@
 import type {
+  ReportInput,
   CreatorProfile,
   ProfileInput,
   ProfileView,
@@ -233,6 +234,16 @@ export const api = {
       pageSize: number;
       total: number;
     }>(`/api/workspaces/${encodeURIComponent(ws)}/executions${toQuery(q)}`),
+  // ---- administração (Fase 6): o servidor exige papel admin em toda rota
+  adminGet: <T>(path: string) => request<T>(`/api/admin/${path}`),
+  adminSend: <T>(method: 'POST' | 'PUT', path: string, body: unknown = {}) =>
+    request<T>(`/api/admin/${path}`, { method, body: JSON.stringify(body) }),
+  report: (slug: string, body: ReportInput) =>
+    request<{ id: string }>(`/api/agents/${encodeURIComponent(slug)}/report`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
   // ---- crescimento (Fase 5)
   profile: () => request<ProfileView>('/api/profile'),
   saveProfile: (body: ProfileInput) =>

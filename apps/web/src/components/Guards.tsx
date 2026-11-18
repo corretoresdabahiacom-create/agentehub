@@ -9,6 +9,14 @@ export function ProtectedRoute() {
   return <Outlet />;
 }
 
+/** Só admin da plataforma. O servidor valida de novo em cada rota; isto só evita mostrar tela vazia. */
+export function AdminOnly() {
+  const me = useMe();
+  if (me.isPending) return <p aria-busy="true">…</p>;
+  if (me.data?.user.platformRole !== 'admin') return <Navigate to="/app" replace />;
+  return <Outlet />;
+}
+
 export function PublicOnly() {
   const me = useMe();
   const { search } = useLocation();

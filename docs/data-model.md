@@ -43,3 +43,8 @@ Sem migração nova: usa `organizations(kind='company')`, `workspaces`, `workspa
 ## Crescimento (migração 0006)
 
 `user_profiles.handle` (único parcial) e `profile_public`; `agents.allow_template`; `referrals` passa a ter a linha-link (`referred_user_id` NULL, código único, 1 por indicador) e uma linha por indicado (`referred_user_id` único), com `status` pending → converted.
+
+## Fase 6 — Administração
+
+- `agent_reports` (migração 0007): `id`, `agent_id` (FK, cascade), `reporter_user_id` (FK, set null), `reason` (spam|malicious|misleading|copyright|other), `details` (≤500), `status` (open|dismissed|actioned), `resolution`, `resolved_by`, `resolved_at`, `created_at`. Índice único (agent_id, reporter_user_id); índice (status, created_at).
+- Novas flags semeadas: `executions_enabled` = 1, `public_publishing_open` = 1.

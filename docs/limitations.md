@@ -53,3 +53,13 @@
 - **Código de indicação em sessionStorage** (por aba, apenas código público, não credencial). Abrir o link e cadastrar em outra aba/sessão perde a atribuição.
 - **Modelos:** copiar inclui as instruções do agente original, por isso só vale quando o criador marca "permitir modelo" (padrão desligado; agentes oficiais já permitem). Revogar depois não afeta cópias já feitas.
 - **Perfil do criador** é opt-in; sem avatar, sem seguidores, sem busca de criadores. O handle não pode ser trocado por um já usado e não há histórico de handles.
+
+## Fase 6
+
+- **Admin só por SQL.** Não existe tela nem endpoint para promover alguém a admin (de propósito). Comando: `npx wrangler d1 execute agenthub --remote --command "UPDATE users SET platform_role='admin' WHERE email='voce@exemplo.com'"`. O cadastro ignora qualquer campo `platformRole`.
+- **Não entregue:** edição de marca/`system_settings` pelo painel; notificações ao usuário sobre moderação (e-mail/push); apelação de suspensão; remoção definitiva de dados; exportação de logs.
+- **Paginação simples** (25 itens por página, 50 nos logs), sem busca em todas as tabelas (usuários e agentes têm filtro).
+- **Métricas** são contagens diretas das tabelas no momento da consulta (sem série histórica, sem cache). Com muitos dados, cada consulta do painel custa leituras do D1 (ver `docs/free-tier-limits.md`).
+- **Suspender usuário** encerra as sessões e bloqueia login, mas não cancela execuções já em andamento nem despublica os agentes dele; para isso, suspenda o agente.
+- **Flags:** `executions_enabled`, `public_publishing_open` e `signup_open` valem imediatamente. `monetization_enabled` é travada em desligado (R7): a API responde 422 `flag_locked`.
+- **Denúncias:** uma por usuário e agente; só agentes visíveis podem ser denunciados; limite de 10 por hora por usuário.

@@ -47,3 +47,10 @@ export interface ReferralView {
   converted: number;
 }
 export const SEO_LOCALES = ['en', 'pt'] as const;
+
+export const REPORT_REASONS = ['spam', 'malicious', 'misleading', 'copyright', 'other'] as const;
+export const reportSchema = z.strictObject({
+  reason: z.enum(REPORT_REASONS),
+  details: z.string().trim().max(500).optional(),
+});
+export type ReportInput = z.input<typeof reportSchema>;

@@ -11,6 +11,7 @@ import { approvalsRoutes, executionsRoutes, toolsRoutes } from './routes/executi
 import { myAgentsRoutes } from './routes/my-agents';
 import { invitesRoutes, organizationsRoutes, teamRoutes } from './routes/teams';
 import { creatorsRoutes, profileRoutes, referralsRoutes } from './routes/growth';
+import { adminRoutes } from './routes/admin';
 import { seoRoutes } from './routes/seo';
 import { health } from './routes/health';
 import { workspacesRoutes } from './routes/workspaces';
@@ -36,6 +37,7 @@ api.route('/my/agents', myAgentsRoutes);
 api.route('/profile', profileRoutes);
 api.route('/creators', creatorsRoutes);
 api.route('/referrals', referralsRoutes);
+api.route('/admin', adminRoutes);
 api.route('/executions', executionsRoutes);
 api.route('/approvals', approvalsRoutes);
 // R7: NÃO existe nenhuma rota de cobrança/checkout/assinatura. Qualquer caminho desse tipo cai

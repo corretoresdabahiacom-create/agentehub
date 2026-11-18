@@ -67,3 +67,7 @@ Manifest + service worker (vite-plugin-pwa/Workbox): faz cache apenas do shell e
 ## Crescimento (Fase 5)
 
 `routes/growth.ts` (perfil, criador, referral), `routes/seo.ts` (`/p/:slug`, sitemap, robots — fora de `/api`), `lib/growth.ts` (atribuição/conversão). Frontend: `/profile`, `/creators/:handle`, painéis de compartilhar e modelo na página do agente. Ver `docs/adr/0005-crescimento-seo-referral.md`.
+
+## Administração (Fase 6)
+
+`apps/api/src/routes/admin.ts` agrupa métricas, usuários, empresas, agentes, denúncias, avaliações, categorias, flags, logs e cotas atrás de `requirePlatformAdmin`. `lib/flags.ts` expõe `flagEnabled`/`requireFlag` (503 quando desligada), usado por execuções e publicação pública. No front, `AdminPage` (abas) fica sob `AdminOnly`; `ReportPanel` na página do agente envia denúncias. Ver ADR 0006.

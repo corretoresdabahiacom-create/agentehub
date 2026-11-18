@@ -683,3 +683,31 @@ export const systemSettings = sqliteTable('system_settings', {
   updatedBy: text('updated_by').references(() => users.id, { onDelete: 'set null' }),
   updatedAt: updatedAt(),
 });
+
+export const REPORT_REASON = ['spam', 'malicious', 'misleading', 'copyright', 'other'] as const;
+export const REPORT_STATUS = ['open', 'dismissed', 'actioned'] as const;
+
+/** Denúncias de agentes públicos feitas por usuários (moderação no painel admin, Fase 6). */
+export const agentReports = sqliteTable(
+  'agent_reports',
+  {
+    id: text('id').primaryKey(),
+    agentId: text('agent_id')
+      .notNull()
+      .references(() => agents.id, { onDelete: 'cascade' }),
+    reporterUserId: text('reporter_user_id').references(() => users.id, { onDelete: 'set null' }),
+    reason: text('reason', { enum: REPORT_REASON }).notNull(),
+    details: text('details'),
+    status: text('status', { enum: REPORT_STATUS }).notNull().default('open'),
+    resolution: text('resolution'),
+    resolvedBy: text('resolved_by').references(() => users.id, { onDelete: 'set null' }),
+    resolvedAt: integer('resolved_at'),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex('agent_reports_agent_reporter_uq').on(t.agentId, t.reporterUserId),
+    index('agent_reports_status_idx').on(t.status, t.createdAt),
+    check('agent_reports_reason_ck', oneOf('reason', REPORT_REASON)),
+    check('agent_reports_status_ck', oneOf('status', REPORT_STATUS)),
+  ],
+);

@@ -1,3 +1,4 @@
+import { requireFlag } from '../lib/flags';
 import { convertReferral } from '../lib/growth';
 import {
   approveSchema,
@@ -289,6 +290,12 @@ function preflight(c: Context<AppEnv>, version: RunnableVersion, input: Executio
 }
 
 async function consumeQuotas(db: D1Database, userId: string, workspaceId: string) {
+  await requireFlag(
+    db,
+    'executions_enabled',
+    'executions_disabled',
+    'Executions are temporarily disabled',
+  );
   const day = 86_400;
   await limitOrThrow(
     db,
