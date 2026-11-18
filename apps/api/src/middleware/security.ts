@@ -10,8 +10,11 @@ export const securityHeaders: MiddlewareHandler<AppEnv> = async (c, next) => {
   const h = c.res.headers;
   h.set('X-Content-Type-Options', 'nosniff');
   h.set('Referrer-Policy', 'no-referrer');
-  h.set('Cache-Control', 'no-store');
-  h.set('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'");
+  // Páginas públicas de SEO (seo.ts) definem o próprio cache/CSP; todo o resto fica fechado.
+  if (!h.has('Cache-Control')) h.set('Cache-Control', 'no-store');
+  if (!h.has('Content-Security-Policy')) {
+    h.set('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'");
+  }
   h.set('Cross-Origin-Resource-Policy', 'same-origin');
   h.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
   h.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');

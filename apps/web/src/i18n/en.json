@@ -14,7 +14,8 @@
     "marketplace": "Marketplace",
     "builder": "Builder",
     "runs": "Runs",
-    "teams": "Teams"
+    "teams": "Teams",
+    "profile": "Profile"
   },
   "landing": {
     "title": "Agents that execute tasks — under your control",
@@ -96,7 +97,9 @@
     "company_limit": "You reached the limit of companies you can create.",
     "workspace_limit": "This company reached its workspace limit.",
     "owner_protected": "The owner cannot be changed or removed.",
-    "personal_workspace": "This action is only available in company workspaces."
+    "personal_workspace": "This action is only available in company workspaces.",
+    "handle_taken": "This handle is already taken.",
+    "handle_required": "Choose a handle before making your profile public."
   },
   "dashboard": {
     "welcome": "Welcome, {{name}}",
@@ -381,7 +384,8 @@
       "ai.generate": "AI generation"
     },
     "workspaceVisibilityHint": "Workspace: every member of this workspace can run it without installing. Public: visible in the marketplace.",
-    "workspaceVisibilityCompany": "Sharing with a workspace needs a company workspace where you are owner or admin."
+    "workspaceVisibilityCompany": "Sharing with a workspace needs a company workspace where you are owner or admin.",
+    "allowTemplate": "Let others copy this agent (including its instructions) as a template."
   },
   "issues": {
     "name_empty": "The name is empty.",
@@ -471,5 +475,43 @@
     "already": "You are already a member.",
     "accept": "Accept invite",
     "open": "Open workspace"
+  },
+  "share": {
+    "title": "Share",
+    "link": "Share link",
+    "copy": "Copy link",
+    "copied": "Copied",
+    "native": "Share…",
+    "withRef": "This link carries your referral code. No credits or rewards exist.",
+    "noRef": "Sign in to add your own referral code to the link."
+  },
+  "template": {
+    "title": "Use as a template",
+    "note": "Copies this agent's configuration into a private draft you can edit. The original is not changed.",
+    "use": "Use as template"
+  },
+  "creator": {
+    "by": "By",
+    "notFound": "Creator not found",
+    "agents": "Published agents",
+    "noAgents": "No published agents yet."
+  },
+  "profile": {
+    "title": "Profile",
+    "note": "Your creator profile is private by default. If you make it public, only your name, handle, bio and published agents are shown — never your e-mail.",
+    "displayName": "Display name",
+    "handle": "Handle",
+    "handleHint": "3–30 characters: lowercase letters, digits and hyphens.",
+    "bio": "Bio",
+    "public": "Make my creator profile public",
+    "save": "Save profile",
+    "saved": "Saved.",
+    "view": "View public page"
+  },
+  "referral": {
+    "title": "Invite people",
+    "note": "Share this link. We only count accounts created through it and which of them completed a real run. There are no credits, rewards or emails.",
+    "link": "Referral link",
+    "stats": "Accounts created: {{signups}} · Completed a run: {{converted}}"
   }
 }

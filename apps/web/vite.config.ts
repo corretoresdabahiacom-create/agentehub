@@ -6,7 +6,13 @@ import { VitePWA } from 'vite-plugin-pwa';
 // A API roda como Worker separado (wrangler dev). O navegador só fala com a própria origem do
 // frontend; o proxy encaminha /api, mantendo o desenho same-origin (cookie SameSite=Lax funciona).
 const apiTarget = process.env.API_ORIGIN ?? 'http://localhost:8787';
-const proxy = { '/api': { target: apiTarget } };
+// /p, /sitemap.xml e /robots.txt (SEO/compartilhamento) também são servidos pelo Worker.
+const proxy = {
+  '/api': { target: apiTarget },
+  '^/p/.*': { target: apiTarget },
+  '/sitemap.xml': { target: apiTarget },
+  '/robots.txt': { target: apiTarget },
+};
 
 export default defineConfig({
   plugins: [
@@ -43,7 +49,7 @@ export default defineConfig({
         // Cache apenas do shell e dos assets estáticos versionados.
         globPatterns: ['**/*.{js,css,html,svg,png,woff2}'],
         navigateFallback: '/index.html',
-        navigateFallbackDenylist: [/^\/api\//],
+        navigateFallbackDenylist: [/^\/api\//, /^\/p\//, /^\/sitemap\.xml$/, /^\/robots\.txt$/],
         cleanupOutdatedCaches: true,
         // Nada autenticado em cache público: a API é SEMPRE rede (sem fallback de cache).
         runtimeCaching: [{ urlPattern: /^\/api\//, handler: 'NetworkOnly' }],

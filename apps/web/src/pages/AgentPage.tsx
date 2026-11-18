@@ -2,6 +2,8 @@ import { useTranslation } from 'react-i18next';
 import { Link, useParams } from 'react-router';
 import { categoryName, DemoBadge } from '../components/AgentBits';
 import { InstallPanel } from '../components/InstallPanel';
+import { SharePanel } from '../components/SharePanel';
+import { TemplatePanel } from '../components/TemplatePanel';
 import { RunForm } from '../components/RunForm';
 import { ReviewSection } from '../components/ReviewSection';
 import { Rating } from '../components/Stars';
@@ -41,6 +43,14 @@ export default function AgentPage() {
         <h1 className="text-3xl font-bold" data-testid="agent-name">
           {agent.name}
         </h1>
+        {agent.creator && (
+          <p className="text-sm" data-testid="agent-creator">
+            {t('creator.by')}{' '}
+            <Link className="text-brand-600 underline" to={`/creators/${agent.creator.handle}`}>
+              {agent.creator.displayName}
+            </Link>
+          </p>
+        )}
         <div className="flex flex-wrap items-center gap-3">
           {agent.isDemo && <DemoBadge />}
           <Rating avg={agent.ratingAvg} count={agent.ratingCount} />
@@ -98,6 +108,8 @@ export default function AgentPage() {
         </div>
         <div className="space-y-4">
           <InstallPanel agent={agent} />
+          <SharePanel slug={agent.slug} name={agent.name} />
+          {agent.allowTemplate && !agent.isDemo && <TemplatePanel slug={agent.slug} />}
           {me.data && !agent.isDemo && (
             <RunForm
               slug={agent.slug}

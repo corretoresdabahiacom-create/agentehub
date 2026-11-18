@@ -20,6 +20,8 @@ export const signupSchema = z.object({
   password: passwordSchema,
   displayName: z.string().trim().min(1).max(80).optional(),
   locale: z.enum(SUPPORTED_LOCALES).default(DEFAULT_LOCALE),
+  /** Código de indicação (opcional; inválido é ignorado em silêncio, sem enumeração). */
+  referralCode: z.string().trim().max(32).optional(),
   turnstileToken: z.string().max(2048).optional(),
 });
 export type SignupInput = z.infer<typeof signupSchema>;

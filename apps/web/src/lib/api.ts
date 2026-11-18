@@ -1,4 +1,8 @@
 import type {
+  CreatorProfile,
+  ProfileInput,
+  ProfileView,
+  ReferralView,
   CreateInviteInput,
   InviteAccepted,
   InviteCreated,
@@ -229,6 +233,18 @@ export const api = {
       pageSize: number;
       total: number;
     }>(`/api/workspaces/${encodeURIComponent(ws)}/executions${toQuery(q)}`),
+  // ---- crescimento (Fase 5)
+  profile: () => request<ProfileView>('/api/profile'),
+  saveProfile: (body: ProfileInput) =>
+    request<ProfileView>('/api/profile', { method: 'PUT', body: JSON.stringify(body) }),
+  creator: (handle: string) =>
+    request<CreatorProfile>(`/api/creators/${encodeURIComponent(handle)}`),
+  referral: () => request<ReferralView>('/api/referrals/me'),
+  fromTemplate: (slug: string, workspaceId: string) =>
+    request<MyAgentDetail>('/api/my/agents/from-template', {
+      method: 'POST',
+      body: JSON.stringify({ slug, workspaceId }),
+    }),
 };
 
 /** Monta a query string omitindo valores vazios/padrão (a API rejeita string vazia em `category`). */

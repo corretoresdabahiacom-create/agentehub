@@ -4,3 +4,4 @@ export * from './marketplace';
 export * from './engine';
 export * from './executions';
 export * from './teams';
+export * from './growth';

@@ -4,6 +4,7 @@ import { useCallback, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useLocation, useNavigate } from 'react-router';
 import { safeNext } from '../lib/next';
+import { storedReferral } from '../lib/referral';
 import { api, errorKey } from '../lib/api';
 import { useOnline } from '../lib/online';
 import { keys, useConfig } from '../lib/queries';
@@ -52,6 +53,7 @@ export function AuthForm({ mode }: { mode: 'signup' | 'login' }) {
             displayName: displayName.trim() || undefined,
             locale: i18n.language.startsWith('pt') ? 'pt' : 'en',
             turnstileToken,
+            referralCode: storedReferral(),
           })
         : api.login({ email, password, turnstileToken });
     },

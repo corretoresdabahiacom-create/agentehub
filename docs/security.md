@@ -55,3 +55,10 @@ Riscos conhecidos: leituras públicas não têm rate limit próprio (uma escrita
 - **Papéis:** owner > admin > member; admin convida/remove só membros; apenas owner convida admin e altera papéis; owner protegido. Removido perde acesso imediato (também à organização).
 - **Open redirect:** o `?next=` pós-login só aceita caminho interno.
 - **Auditoria:** `org.create`, `workspace.create`, `invite.create|revoke|accept`, `member.role_change|remove|quota_set`.
+
+## Fase 5 — Crescimento
+
+- **Privacidade:** perfil de criador é privado por padrão; público expõe só nome, handle, bio e agentes públicos publicados (nunca e-mail ou ids de usuário). O detalhe do agente só mostra o criador se o perfil for público.
+- **Páginas SEO (`/p/:slug`):** todo texto dinâmico é escapado como entidade HTML; JSON-LD escapa `<`; CSP própria (`default-src 'none'; style-src 'self'`), sem scripts; só agentes públicos+publicados (404 igual para inexistente/privado/rascunho). `ref` só é repassado se tiver o formato do código.
+- **Referral:** atribuição no cadastro com código desconhecido/malformado ignorada em silêncio (sem enumeração); índices únicos parciais impedem duplicar o mesmo indicado; conversão só por execução realmente concluída; a resposta ao indicador traz apenas contadores.
+- **Modelos:** copiar exige login, ser membro do workspace de destino, agente público publicado com `allow_template=1`; a cópia nasce privada e em rascunho, no limite de agentes do usuário.

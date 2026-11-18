@@ -91,6 +91,10 @@ export interface AgentDetail extends AgentSummary {
   /** Algum passo exige IA (hoje nenhuma IA está configurada). */
   requiresAi: boolean;
   version: number;
+  /** Só quando o criador tornou o perfil público. */
+  creator: { handle: string; displayName: string } | null;
+  /** Qualquer pessoa logada pode copiar a configuração como rascunho próprio. */
+  allowTemplate: boolean;
   /** Só com sessão. */
   viewer?: {
     canReview: boolean;

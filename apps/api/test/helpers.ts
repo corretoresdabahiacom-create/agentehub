@@ -67,11 +67,18 @@ export function rawSessionSetCookie(res: Response): string | undefined {
   return setCookies(res).find((c) => c.startsWith(`${SESSION_COOKIE}=`));
 }
 
-export async function signup(over: { email?: string; password?: string; ip?: string } = {}) {
+export async function signup(
+  over: { email?: string; password?: string; ip?: string; referralCode?: string } = {},
+) {
   const email = over.email ?? uniqueEmail();
   const ip = over.ip ?? uniqueIp();
   const res = await call('/api/auth/signup', {
-    body: { email, password: over.password ?? STRONG_PASSWORD, displayName: 'Tester' },
+    body: {
+      email,
+      password: over.password ?? STRONG_PASSWORD,
+      displayName: 'Tester',
+      referralCode: over.referralCode,
+    },
     ip,
   });
   return { res, email, ip, cookie: sessionCookieOf(res) };

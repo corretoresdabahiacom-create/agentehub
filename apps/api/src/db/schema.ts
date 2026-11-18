@@ -84,6 +84,9 @@ export const userProfiles = sqliteTable(
     displayName: text('display_name'),
     locale: text('locale').notNull().default('en'),
     bio: text('bio'),
+    /** Perfil de criador público é opt-in (privacidade): só com `profilePublic = 1` e `handle`. */
+    handle: text('handle'),
+    profilePublic: integer('profile_public').notNull().default(0),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -259,6 +262,8 @@ export const agents = sqliteTable(
     currentVersionId: text('current_version_id'),
     /** 1 = conteúdo de demonstração (a UI deve marcar como "demo"). */
     isDemo: integer('is_demo').notNull().default(0),
+    /** O criador permite que outros copiem a configuração como rascunho próprio (Fase 5). */
+    allowTemplate: integer('allow_template').notNull().default(0),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -643,7 +648,17 @@ export const referrals = sqliteTable(
     createdAt: createdAt(),
   },
   (t) => [
-    uniqueIndex('referrals_code_uq').on(t.code),
+    // Linha-link (referred_user_id NULL): código único e um por indicador. Indicado: no máximo 1 vez.
+    uniqueIndex('referrals_link_code_uq')
+      .on(t.code)
+      .where(sql`${t.referredUserId} IS NULL`),
+    uniqueIndex('referrals_link_referrer_uq')
+      .on(t.referrerUserId)
+      .where(sql`${t.referredUserId} IS NULL`),
+    uniqueIndex('referrals_referred_uq')
+      .on(t.referredUserId)
+      .where(sql`${t.referredUserId} IS NOT NULL`),
+    index('referrals_code_idx').on(t.code),
     index('referrals_referrer_idx').on(t.referrerUserId),
     check('referrals_status_ck', oneOf('status', REFERRAL_STATUS)),
   ],

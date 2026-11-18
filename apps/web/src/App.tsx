@@ -9,6 +9,8 @@ import Dashboard from './pages/Dashboard';
 import Landing from './pages/Landing';
 import Marketplace from './pages/Marketplace';
 import { NotFoundPage, OfflinePage } from './pages/Misc';
+import CreatorPage from './pages/CreatorPage';
+import ProfilePage from './pages/ProfilePage';
 import InvitePage from './pages/InvitePage';
 import TeamPage from './pages/TeamPage';
 import TeamsPage from './pages/TeamsPage';
@@ -22,6 +24,7 @@ export default function App() {
         <Route index element={<Landing />} />
         <Route path="agents" element={<Marketplace />} />
         <Route path="agents/:slug" element={<AgentPage />} />
+        <Route path="creators/:handle" element={<CreatorPage />} />
         <Route element={<PublicOnly />}>
           <Route path="signup" element={<SignupPage />} />
           <Route path="login" element={<LoginPage />} />
@@ -30,6 +33,7 @@ export default function App() {
           <Route path="app" element={<Dashboard />} />
           <Route path="builder" element={<BuilderPage />} />
           <Route path="builder/:id" element={<BuilderEditPage />} />
+          <Route path="profile" element={<ProfilePage />} />
           <Route path="teams" element={<TeamsPage />} />
           <Route path="teams/:workspaceId" element={<TeamPage />} />
           <Route path="runs" element={<RunsPage />} />

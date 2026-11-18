@@ -39,3 +39,7 @@ Definido em `apps/api/src/db/schema.ts` (Drizzle) e aplicado por `apps/api/migra
 ## Empresas (Fase 4)
 
 Sem migração nova: usa `organizations(kind='company')`, `workspaces`, `workspace_members`, `organization_members`, `organization_invites` (token_hash, role, expires_at, max_uses, use_count, revoked_at) e `usage_quotas` (scope `member`, scope_id `<workspace>:<usuário>`, metric `executions`, period `day`). Visibilidade `workspace` em `agents` já existia.
+
+## Crescimento (migração 0006)
+
+`user_profiles.handle` (único parcial) e `profile_public`; `agents.allow_template`; `referrals` passa a ter a linha-link (`referred_user_id` NULL, código único, 1 por indicador) e uma linha por indicado (`referred_user_id` único), com `status` pending → converted.

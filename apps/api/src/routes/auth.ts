@@ -1,3 +1,4 @@
+import { attributeSignup } from '../lib/growth';
 import { loginSchema, signupSchema, type MeResponse } from '@agenthub/shared';
 import { eq } from 'drizzle-orm';
 import { Hono, type Context } from 'hono';
@@ -177,6 +178,7 @@ authRoutes.post('/signup', async (c) => {
     throw err;
   }
 
+  await attributeSignup(c.env.DB, userId, input.referralCode);
   setSessionCookie(c, session.token, session.expiresAt);
   const body: MeResponse = {
     user: {

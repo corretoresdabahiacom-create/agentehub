@@ -14,7 +14,8 @@
     "marketplace": "Marketplace",
     "builder": "Construtor",
     "runs": "Execuções",
-    "teams": "Equipes"
+    "teams": "Equipes",
+    "profile": "Perfil"
   },
   "landing": {
     "title": "Agentes que executam tarefas — sob o seu controle",
@@ -96,7 +97,9 @@
     "company_limit": "Você atingiu o limite de empresas que pode criar.",
     "workspace_limit": "Esta empresa atingiu o limite de workspaces.",
     "owner_protected": "O proprietário não pode ser alterado nem removido.",
-    "personal_workspace": "Esta ação só existe em workspaces de empresa."
+    "personal_workspace": "Esta ação só existe em workspaces de empresa.",
+    "handle_taken": "Este identificador já está em uso.",
+    "handle_required": "Escolha um identificador antes de tornar o perfil público."
   },
   "dashboard": {
     "welcome": "Olá, {{name}}",
@@ -381,7 +384,8 @@
       "ai.generate": "Geração por IA"
     },
     "workspaceVisibilityHint": "Workspace: todo membro deste workspace executa sem instalar. Público: visível no marketplace.",
-    "workspaceVisibilityCompany": "Compartilhar com um workspace exige um workspace de empresa em que você seja proprietário ou admin."
+    "workspaceVisibilityCompany": "Compartilhar com um workspace exige um workspace de empresa em que você seja proprietário ou admin.",
+    "allowTemplate": "Permitir que outros copiem este agente (com as instruções) como modelo."
   },
   "issues": {
     "name_empty": "O nome está vazio.",
@@ -471,5 +475,43 @@
     "already": "Você já é membro.",
     "accept": "Aceitar convite",
     "open": "Abrir workspace"
+  },
+  "share": {
+    "title": "Compartilhar",
+    "link": "Link de compartilhamento",
+    "copy": "Copiar link",
+    "copied": "Copiado",
+    "native": "Compartilhar…",
+    "withRef": "Este link leva o seu código de indicação. Não existem créditos nem recompensas.",
+    "noRef": "Entre na conta para incluir seu código de indicação no link."
+  },
+  "template": {
+    "title": "Usar como modelo",
+    "note": "Copia a configuração deste agente para um rascunho privado que você pode editar. O original não muda.",
+    "use": "Usar como modelo"
+  },
+  "creator": {
+    "by": "Por",
+    "notFound": "Criador não encontrado",
+    "agents": "Agentes publicados",
+    "noAgents": "Nenhum agente publicado ainda."
+  },
+  "profile": {
+    "title": "Perfil",
+    "note": "Seu perfil de criador é privado por padrão. Se tornar público, só aparecem nome, identificador, bio e agentes publicados — nunca o seu e-mail.",
+    "displayName": "Nome de exibição",
+    "handle": "Identificador",
+    "handleHint": "3 a 30 caracteres: letras minúsculas, dígitos e hífens.",
+    "bio": "Bio",
+    "public": "Tornar meu perfil de criador público",
+    "save": "Salvar perfil",
+    "saved": "Salvo.",
+    "view": "Ver página pública"
+  },
+  "referral": {
+    "title": "Convidar pessoas",
+    "note": "Compartilhe este link. Contamos só as contas criadas por ele e quais concluíram uma execução real. Não há créditos, recompensas nem e-mails.",
+    "link": "Link de indicação",
+    "stats": "Contas criadas: {{signups}} · Concluíram uma execução: {{converted}}"
   }
 }

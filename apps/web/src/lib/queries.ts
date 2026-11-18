@@ -1,4 +1,5 @@
 import type {
+  ProfileInput,
   CreateInviteInput,
   AgentBody,
   CatalogQuery,
@@ -207,3 +208,24 @@ export const useWorkspaceRuns = (ws: string, enabled: boolean, userId?: string, 
     queryFn: () => api.workspaceRuns(ws, { userId, page }),
     enabled,
   });
+
+// ------------------------------------------------------------------ crescimento
+
+export const useProfile = () => useQuery({ queryKey: ['growth', 'profile'], queryFn: api.profile });
+export const useSaveProfile = () => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (b: ProfileInput) => api.saveProfile(b),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ['growth'] }),
+  });
+};
+export const useCreator = (handle: string) =>
+  useQuery({
+    queryKey: ['growth', 'creator', handle],
+    queryFn: () => api.creator(handle),
+    retry: false,
+  });
+export const useReferral = (enabled = true) =>
+  useQuery({ queryKey: ['growth', 'referral'], queryFn: api.referral, enabled });
+export const useFromTemplate = (slug: string) =>
+  useMutation({ mutationFn: (workspaceId: string) => api.fromTemplate(slug, workspaceId) });

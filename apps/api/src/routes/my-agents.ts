@@ -1,5 +1,6 @@
 import {
   agentBodySchema,
+  fromTemplateSchema,
   agentLimitsSchema,
   getTool,
   hasErrors,
@@ -229,6 +230,99 @@ myAgentsRoutes.post('/', async (c) => {
   return c.json(await detail(db, await ownedAgent(db, a.user.id, id)), 201);
 });
 
+/** Copia a configuração de um agente público que permite template como rascunho PRIVADO do usuário. */
+myAgentsRoutes.post('/from-template', async (c) => {
+  const a = authOf(c);
+  const { slug, workspaceId } = await parseJson(c, fromTemplateSchema);
+  const db = c.env.DB;
+  const member = await db
+    .prepare('SELECT 1 AS x FROM workspace_members WHERE user_id = ? AND workspace_id = ?')
+    .bind(a.user.id, workspaceId)
+    .first();
+  if (!member) throw new HttpError(404, 'not_found');
+  const src = await db
+    .prepare(
+      `SELECT a.id, a.name, a.description, v.objective, v.instructions, v.output_format, v.limits_json
+       FROM agents a JOIN agent_versions v ON v.id = a.current_version_id
+       WHERE a.slug = ? AND a.visibility = 'public' AND a.status = 'published' AND a.allow_template = 1`,
+    )
+    .bind(slug)
+    .first<{
+      id: string;
+      name: string;
+      description: string;
+      objective: string;
+      instructions: string;
+      output_format: string;
+      limits_json: string;
+    }>();
+  if (!src) throw new HttpError(404, 'not_found');
+  const tools = await db
+    .prepare(
+      `SELECT t.tool_key, t.config_json FROM agent_tools t
+       JOIN agents a ON a.current_version_id = t.agent_version_id WHERE a.id = ? ORDER BY t.tool_key`,
+    )
+    .bind(src.id)
+    .all<{ tool_key: string; config_json: string }>();
+  const body = agentBodySchema.parse({
+    workspaceId,
+    name: `${src.name} (copy)`.slice(0, 80),
+    description: src.description,
+    objective: src.objective,
+    instructions: src.instructions,
+    outputFormat: src.output_format,
+    tools: tools.results.map((t) => ({
+      key: t.tool_key,
+      config: parseObject(t.config_json),
+    })),
+    limits: parseObject(src.limits_json),
+  });
+  await limitOrThrow(db, `agent:write:${a.user.id}`, WRITES.limit, WRITES.windowSec);
+  const count = await db
+    .prepare(`SELECT COUNT(*) AS n FROM agents WHERE creator_user_id = ? AND status <> 'archived'`)
+    .bind(a.user.id)
+    .first<{ n: number }>();
+  if ((count?.n ?? 0) >= MAX_AGENTS_PER_USER) {
+    throw new HttpError(409, 'agent_limit', 'Agent limit reached', { max: MAX_AGENTS_PER_USER });
+  }
+  const id = crypto.randomUUID();
+  const versionId = crypto.randomUUID();
+  const now = Date.now();
+  await db.batch([
+    db
+      .prepare(
+        `INSERT INTO agents (id, workspace_id, creator_user_id, slug, name, description, visibility, status, is_demo, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'private', 'draft', 0, ?7, ?7)`,
+      )
+      .bind(id, workspaceId, a.user.id, slugify(body.name), body.name, body.description, now),
+    db
+      .prepare(
+        `INSERT INTO agent_versions (id, agent_id, version, objective, instructions, output_format, limits_json, status, created_by, created_at)
+         VALUES (?1, ?2, 1, ?3, ?4, ?5, ?6, 'draft', ?7, ?8)`,
+      )
+      .bind(
+        versionId,
+        id,
+        body.objective,
+        body.instructions,
+        body.outputFormat,
+        JSON.stringify(body.limits),
+        a.user.id,
+        now,
+      ),
+    ...toolStatements(db, versionId, body.tools),
+  ]);
+  await audit(getDb(db), {
+    action: 'agent.create',
+    actorUserId: a.user.id,
+    workspaceId,
+    targetType: 'agent',
+    targetId: id,
+    metadata: { fromTemplate: slug },
+  });
+  return c.json(await detail(db, await ownedAgent(db, a.user.id, id)), 201);
+});
+
 myAgentsRoutes.get('/:id', async (c) => {
   const a = authOf(c);
   return c.json(await detail(c.env.DB, await ownedAgent(c.env.DB, a.user.id, c.req.param('id'))));
@@ -419,9 +513,20 @@ myAgentsRoutes.post('/:id/publish', async (c) => {
     db
       .prepare(
         `UPDATE agents SET status = 'published', current_version_id = ?1, visibility = ?2,
-           workspace_id = CASE WHEN ?2 = 'public' THEN NULL ELSE workspace_id END, updated_at = ?3 WHERE id = ?4`,
+           workspace_id = CASE WHEN ?2 = 'public' THEN NULL ELSE workspace_id END, updated_at = ?3,
+           allow_template = COALESCE(?5, allow_template) WHERE id = ?4`,
       )
-      .bind(latest.id, body.visibility, now, agent.id),
+      .bind(
+        latest.id,
+        body.visibility,
+        now,
+        agent.id,
+        body.allowTemplate === undefined
+          ? null
+          : body.visibility === 'public' && body.allowTemplate
+            ? 1
+            : 0,
+      ),
   ];
   if (installWorkspace) {
     stmts.push(
@@ -441,7 +546,11 @@ myAgentsRoutes.post('/:id/publish', async (c) => {
     workspaceId: installWorkspace,
     targetType: 'agent',
     targetId: agent.id,
-    metadata: { visibility: body.visibility, version: latest.version },
+    metadata: {
+      visibility: body.visibility,
+      version: latest.version,
+      allowTemplate: body.visibility === 'public' && body.allowTemplate === true,
+    },
   });
   return c.json(await detail(db, await ownedAgent(db, a.user.id, agent.id)));
 });

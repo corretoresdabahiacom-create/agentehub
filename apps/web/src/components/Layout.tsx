@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router';
 import { useOnline } from '../lib/online';
+import { captureReferral } from '../lib/referral';
 import { useClearSession, useLogout, useMe } from '../lib/queries';
 import { LanguageSelect, ThemeSelect } from './Selectors';
 
@@ -25,6 +26,9 @@ export function Layout() {
       clearSession();
     }
   }, [pathname, clearSession]);
+  useEffect(() => {
+    captureReferral(window.location.search);
+  }, [pathname]);
   const user = me.data;
 
   const link = ({ isActive }: { isActive: boolean }) =>
@@ -47,6 +51,9 @@ export function Layout() {
       </NavLink>
       <NavLink to="/teams" className={link} onClick={() => setOpen(false)}>
         {t('nav.teams')}
+      </NavLink>
+      <NavLink to="/profile" className={link} onClick={() => setOpen(false)}>
+        {t('nav.profile')}
       </NavLink>
       <NavLink to="/app" className={link} onClick={() => setOpen(false)}>
         {t('nav.dashboard')}

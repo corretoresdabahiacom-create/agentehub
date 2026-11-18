@@ -63,3 +63,7 @@ Manifest + service worker (vite-plugin-pwa/Workbox): faz cache apenas do shell e
 ## Empresas (Fase 4)
 
 `routes/teams.ts` concentra organizações, workspaces extras, convites, membros, cota, uso, histórico e biblioteca. Frontend: `/teams`, `/teams/:workspaceId`, `/invite/:token` (rota pública que leva a login/cadastro com `?next=`). Execução de agente de workspace dispensa instalação para qualquer membro; agente público exige instalação própria ou instalação compartilhada de owner/admin. Decisão em `docs/adr/0004-empresas-e-convites.md`.
+
+## Crescimento (Fase 5)
+
+`routes/growth.ts` (perfil, criador, referral), `routes/seo.ts` (`/p/:slug`, sitemap, robots — fora de `/api`), `lib/growth.ts` (atribuição/conversão). Frontend: `/profile`, `/creators/:handle`, painéis de compartilhar e modelo na página do agente. Ver `docs/adr/0005-crescimento-seo-referral.md`.

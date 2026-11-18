@@ -29,6 +29,8 @@ export const publishSchema = z.strictObject({
   visibility: z.enum(['private', 'workspace', 'public']).default('private'),
   /** Publicar no marketplace é uma ação visível a terceiros: exige confirmação explícita (R6). */
   confirmPublic: z.boolean().optional(),
+  /** Permite que outros copiem a configuração (instruções incluídas) como rascunho. Só público. */
+  allowTemplate: z.boolean().optional(),
 });
 export type PublishInput = z.input<typeof publishSchema>;
 

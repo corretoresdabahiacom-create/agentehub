@@ -43,3 +43,13 @@
 - **Cota por membro** (0–50/dia, janela UTC) vale só para execuções; não há cota por agente. Cota 0 bloqueia o membro.
 - **Aceite de convite** consome o uso e depois grava as participações (com decremento compensatório em falha); uma queda do Worker exatamente entre os dois passos pode gastar um uso sem criar o membro (raro, o convite pode ser recriado).
 - **Histórico do workspace** é visível só para owner/admin; membro vê apenas as próprias execuções.
+
+## Fase 5
+
+- **SEO é parcial por desenho.** O app é uma SPA; só a página pública `/p/:slug` (renderizada no Worker), `/sitemap.xml` e `/robots.txt` são visíveis a buscadores com meta tags por agente. O catálogo e a página do criador em React não têm SSR. Não foi medida indexação real (exige domínio publicado).
+- **hreflang EN/PT apenas.** O ES existe na estrutura i18n mas não é anunciado enquanto estiver vazio. O conteúdo do agente (nome/descrição) não é traduzido; só os rótulos da página.
+- **Deploy:** com Static Assets, `/api/*`, `/p/*`, `/sitemap.xml` e `/robots.txt` precisam de `assets.run_worker_first` (ver ADR 0005). Ainda não validado em produção.
+- **Referral sem recompensa.** Conta apenas cadastros e indicados com uma execução concluída. Não há créditos, cupons nem pagamento (R7). Sem detecção de contas falsas além dos limites de cadastro existentes; um indicador pode se auto-indicar criando outra conta (sem benefício, só infla o contador).
+- **Código de indicação em sessionStorage** (por aba, apenas código público, não credencial). Abrir o link e cadastrar em outra aba/sessão perde a atribuição.
+- **Modelos:** copiar inclui as instruções do agente original, por isso só vale quando o criador marca "permitir modelo" (padrão desligado; agentes oficiais já permitem). Revogar depois não afeta cópias já feitas.
+- **Perfil do criador** é opt-in; sem avatar, sem seguidores, sem busca de criadores. O handle não pode ser trocado por um já usado e não há histórico de handles.

@@ -1,3 +1,4 @@
+import { convertReferral } from '../lib/growth';
 import {
   approveSchema,
   createExecutionSchema,
@@ -448,6 +449,7 @@ executionsRoutes.post('/', async (c) => {
     workspaceId: ws.id,
     orgKind: ws.kind,
   });
+  await convertReferral(db, a.user.id);
   return c.json(await buildDetail(db, await loadExec(db, id, a.user.id), a.user.id), 201);
 });
 
@@ -548,6 +550,7 @@ executionsRoutes.get('/:id', async (c) => {
   e = await recoverStale(db, e);
   if (await expireIfStale(db, e, await latestApproval(db, e.id)))
     e = await loadExec(db, e.id, a.user.id);
+  await convertReferral(db, e.user_id);
   return c.json(await buildDetail(db, e, a.user.id));
 });
 
@@ -734,5 +737,6 @@ executionsRoutes.post('/:id/retry', async (c) => {
     workspaceId: e.workspace_id,
     orgKind: e.org_kind,
   });
+  await convertReferral(db, a.user.id);
   return c.json(await buildDetail(db, await loadExec(db, e.id, a.user.id), a.user.id));
 });

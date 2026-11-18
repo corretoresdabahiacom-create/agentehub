@@ -26,6 +26,8 @@ export const RUN_ERRORS = [
   'nothing_to_publish',
   'tool_duplicated',
   'tool_config_too_large',
+  'handle_taken',
+  'handle_required',
   'invite_invalid',
   'member_limit',
   'invite_limit',

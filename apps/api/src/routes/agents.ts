@@ -32,7 +32,7 @@ import { requireAuth } from '../middleware/authz';
 export const agentsRoutes = new Hono<AppEnv>();
 export const categoriesRoutes = new Hono<AppEnv>();
 
-const VISIBLE = `a.visibility = 'public' AND a.status = 'published' AND a.current_version_id IS NOT NULL`;
+export const VISIBLE = `a.visibility = 'public' AND a.status = 'published' AND a.current_version_id IS NOT NULL`;
 const ORDER: Record<string, string> = {
   newest: 'a.created_at DESC, a.id',
   name: 'a.name COLLATE NOCASE ASC, a.id',
@@ -66,7 +66,7 @@ async function limitWrites(c: Context<AppEnv>, userId: string) {
   }
 }
 
-interface AgentRow {
+export interface AgentRow {
   id: string;
   slug: string;
   name: string;
@@ -78,12 +78,12 @@ interface AgentRow {
   install_count: number;
 }
 
-const SUMMARY_COLUMNS = `a.id, a.slug, a.name, a.description, a.is_demo, a.created_at,
+export const SUMMARY_COLUMNS = `a.id, a.slug, a.name, a.description, a.is_demo, a.created_at,
   (SELECT ROUND(AVG(r.rating), 2) FROM agent_reviews r WHERE r.agent_id = a.id AND r.status = 'visible') AS rating_avg,
   (SELECT COUNT(*) FROM agent_reviews r WHERE r.agent_id = a.id AND r.status = 'visible') AS rating_count,
   (SELECT COUNT(*) FROM agent_installations i WHERE i.agent_id = a.id AND i.status = 'active') AS install_count`;
 
-async function toSummaries(
+export async function toSummaries(
   db: D1Database,
   rows: AgentRow[],
   userId: string | null,
@@ -298,8 +298,25 @@ agentsRoutes.get('/:slug', async (c) => {
   const toolKeys = tools.results.map((t) => t.tool_key);
   const parsedLimits = agentLimitsSchema.safeParse(parseObject(version.limits_json));
   const limits = parsedLimits.success ? parsedLimits.data : DEFAULT_LIMITS;
+  const owner = await db
+    .prepare(
+      `SELECT a.allow_template, p.handle, p.display_name, p.profile_public
+       FROM agents a JOIN user_profiles p ON p.user_id = a.creator_user_id WHERE a.id = ?`,
+    )
+    .bind(row.id)
+    .first<{
+      allow_template: number;
+      handle: string | null;
+      display_name: string | null;
+      profile_public: number;
+    }>();
   const detail: AgentDetail = {
     ...summary,
+    creator:
+      owner?.profile_public === 1 && owner.handle
+        ? { handle: owner.handle, displayName: owner.display_name ?? owner.handle }
+        : null,
+    allowTemplate: owner?.allow_template === 1,
     limits,
     requiresApproval: requiresApproval(toolKeys, limits),
     requiresAi: toolKeys.some((k) => getTool(k)?.requiresAi),

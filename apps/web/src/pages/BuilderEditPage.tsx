@@ -64,6 +64,7 @@ export default function BuilderEditPage() {
   const [limits, setLimits] = useState<Limits | null>(null);
   const [visibility, setVisibility] = useState<'private' | 'workspace' | 'public'>('private');
   const [confirmPublic, setConfirmPublic] = useState(false);
+  const [allowTemplate, setAllowTemplate] = useState(false);
   const [testText, setTestText] = useState('');
   const [testTopic, setTestTopic] = useState('');
   const [issues, setIssues] = useState<Issue[] | null>(null);
@@ -157,7 +158,10 @@ export default function BuilderEditPage() {
   };
   const doPublish = () =>
     publish.mutate(
-      { visibility, ...(visibility === 'public' ? { confirmPublic } : {}) },
+      {
+        visibility,
+        ...(visibility === 'public' ? { confirmPublic, allowTemplate } : {}),
+      },
       {
         onError: (err) => {
           const details =
@@ -468,14 +472,24 @@ export default function BuilderEditPage() {
                     : t('builder.workspaceVisibilityCompany')}
                 </p>
                 {visibility === 'public' && (
-                  <label className="flex items-start gap-2 text-sm">
-                    <input
-                      type="checkbox"
-                      checked={confirmPublic}
-                      onChange={(e) => setConfirmPublic(e.target.checked)}
-                    />
-                    <span>{t('builder.confirmPublic')}</span>
-                  </label>
+                  <>
+                    <label className="flex items-start gap-2 text-sm">
+                      <input
+                        type="checkbox"
+                        checked={confirmPublic}
+                        onChange={(e) => setConfirmPublic(e.target.checked)}
+                      />
+                      <span>{t('builder.confirmPublic')}</span>
+                    </label>
+                    <label className="flex items-start gap-2 text-sm">
+                      <input
+                        type="checkbox"
+                        checked={allowTemplate}
+                        onChange={(e) => setAllowTemplate(e.target.checked)}
+                      />
+                      <span>{t('builder.allowTemplate')}</span>
+                    </label>
+                  </>
                 )}
                 <button
                   type="button"

@@ -10,6 +10,8 @@ import { config } from './routes/config';
 import { approvalsRoutes, executionsRoutes, toolsRoutes } from './routes/executions';
 import { myAgentsRoutes } from './routes/my-agents';
 import { invitesRoutes, organizationsRoutes, teamRoutes } from './routes/teams';
+import { creatorsRoutes, profileRoutes, referralsRoutes } from './routes/growth';
+import { seoRoutes } from './routes/seo';
 import { health } from './routes/health';
 import { workspacesRoutes } from './routes/workspaces';
 
@@ -31,12 +33,17 @@ api.route('/agents', agentsRoutes);
 api.route('/categories', categoriesRoutes);
 api.route('/tools', toolsRoutes);
 api.route('/my/agents', myAgentsRoutes);
+api.route('/profile', profileRoutes);
+api.route('/creators', creatorsRoutes);
+api.route('/referrals', referralsRoutes);
 api.route('/executions', executionsRoutes);
 api.route('/approvals', approvalsRoutes);
 // R7: NÃO existe nenhuma rota de cobrança/checkout/assinatura. Qualquer caminho desse tipo cai
 // no 404 abaixo. (test/billing.test.ts garante isso.)
 
 app.route('/api', api);
+// Páginas públicas para buscadores e compartilhamento (HTML/XML/texto, sem sessão, cache curto).
+app.route('/', seoRoutes);
 
 app.notFound((c) => c.json(errorBody('not_found', 'Not found'), 404));
 

@@ -51,3 +51,7 @@ Uma execução concluída sem aprovação grava ≈ 3 (cotas) + 1 (execução) +
 ## 5. Fase 4 (empresas)
 
 Convites, membros e cotas são poucas escritas por ação (criar convite ≈ 2, aceitar ≈ 5, mudar papel/cota ≈ 2). Limites duros (3 empresas/usuário, 5 workspaces/empresa, 50 membros/workspace, 20 convites ativos/workspace) impedem crescimento ilimitado de linhas. A cota por membro reutiliza `rate_limit_counters` (1 escrita extra por execução quando há cota definida). Nada usa e-mail, R2 ou serviço pago.
+
+## 6. Fase 5 (crescimento)
+
+`/p/:slug` e `/sitemap.xml` são leituras D1 (1–4 consultas) com `Cache-Control: public, max-age=300`; atrás de um domínio com cache do Cloudflare não consomem Worker em acessos repetidos. Sem escrita por visita (não há contador de visitas, de propósito, para poupar as 100.000 escritas/dia). Referral: 1 escrita no cadastro com código e 1 `UPDATE` condicional por execução do indicado.
