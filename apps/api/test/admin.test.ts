@@ -1,6 +1,7 @@
 import type { MeResponse, MyAgentDetail } from '@agenthub/shared';
 import { describe, expect, it } from 'vitest';
-import { call, db, signup, STRONG_PASSWORD } from './helpers';
+import { C, type AuditDoc } from '../src/db/model';
+import { call, findDocs, patchDoc, signup, store, STRONG_PASSWORD, userByEmail } from './helpers';
 
 type U = Awaited<ReturnType<typeof signup>>;
 const ck = (u: U) => u.cookie ?? '';
@@ -14,13 +15,10 @@ const newUser = async () => {
   expect(u.res.status).toBe(201);
   return u;
 };
-/** Admin só nasce por SQL (nunca pela API): é o que o operador faz com `wrangler d1 execute`. */
+/** Admin só nasce direto no banco (nunca pela API): é o que o operador faz no console do Firestore. */
 async function newAdmin() {
   const u = await newUser();
-  await db()
-    .prepare(`UPDATE users SET platform_role = 'admin' WHERE id = ?`)
-    .bind((await me(u)).user.id)
-    .run();
+  await patchDoc(C.users, (await me(u)).user.id, { platformRole: 'admin' });
   return u;
 }
 const code = async (r: Response) => (await json<{ error: { code: string } }>(r)).error.code;
@@ -53,11 +51,7 @@ async function publicAgent(owner: U, name: string) {
   expect(r.status).toBe(200);
   return a;
 }
-const setFlag = async (key: string, enabled: boolean) =>
-  db()
-    .prepare('UPDATE feature_flags SET enabled = ? WHERE key = ?')
-    .bind(enabled ? 1 : 0, key)
-    .run();
+const setFlag = async (key: string, enabled: boolean) => patchDoc(C.flags, key, { enabled });
 
 describe('acesso ao painel', () => {
   const paths = [
@@ -99,11 +93,7 @@ describe('acesso ao painel', () => {
       body: { email, password: STRONG_PASSWORD, platformRole: 'admin' },
     });
     expect(raw.status).toBe(201);
-    const row = await db()
-      .prepare('SELECT platform_role AS r FROM users WHERE email = ?')
-      .bind(email)
-      .first<{ r: string }>();
-    expect(row?.r).toBe('user');
+    expect((await userByEmail(email)).platformRole).toBe('user');
   });
 });
 
@@ -117,8 +107,7 @@ describe('métricas reais', () => {
       usageToday: Record<string, number>;
     };
     const before = await json<M>(await get(admin, '/api/admin/metrics'));
-    const dbUsers = (await db().prepare('SELECT COUNT(*) AS n FROM users').first<{ n: number }>())!
-      .n;
+    const dbUsers = store().dump(C.users).length;
     expect(before.users.total).toBe(dbUsers);
     const u = await newUser();
     const ws = (await me(u)).memberships[0]!.workspaceId;
@@ -172,13 +161,12 @@ describe('moderação de usuários', () => {
       ),
     ).toBe('admin_protected');
     expect((await send(admin, 'POST', '/api/admin/users/nope/suspend', {})).status).toBe(404);
-    const n = await db()
-      .prepare(
-        `SELECT COUNT(*) AS n FROM audit_logs WHERE action IN ('admin.user_suspend','admin.user_reactivate') AND target_id = ?`,
-      )
-      .bind(id)
-      .first<{ n: number }>();
-    expect(n?.n).toBe(2);
+    const n = findDocs<AuditDoc>(
+      C.audit,
+      (d) =>
+        ['admin.user_suspend', 'admin.user_reactivate'].includes(d.action) && d.targetId === id,
+    ).length;
+    expect(n).toBe(2);
   });
   it('lista filtra por e-mail e status e não vaza hash de senha', async () => {
     const admin = await newAdmin();
@@ -269,12 +257,10 @@ describe('denúncias e moderação de agentes', () => {
     // restaurar traz de volta
     expect((await send(admin, 'POST', `/api/admin/agents/${a.id}/restore`, {})).status).toBe(200);
     expect((await call(`/api/agents/${a.slug}`)).status).toBe(200);
-    const acts = await db()
-      .prepare(
-        `SELECT COUNT(*) AS n FROM audit_logs WHERE action IN ('admin.report_resolve','admin.agent_restore')`,
-      )
-      .first<{ n: number }>();
-    expect(acts!.n).toBeGreaterThanOrEqual(2);
+    const acts = findDocs<AuditDoc>(C.audit, (d) =>
+      ['admin.report_resolve', 'admin.agent_restore'].includes(d.action),
+    ).length;
+    expect(acts).toBeGreaterThanOrEqual(2);
   });
   it('dispensar a denúncia não afeta o agente; suspensão manual exige estado válido', async () => {
     const admin = await newAdmin();

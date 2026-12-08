@@ -1,7 +1,9 @@
 import { SEO_LOCALES } from '@agenthub/shared';
 import { Hono, type Context } from 'hono';
 import type { AppEnv } from '../env';
-import { SUMMARY_COLUMNS, toSummaries, VISIBLE, type AgentRow } from './agents';
+import { C, type UserDoc, type VersionDoc } from '../db/model';
+import { isVisible, readCatalog, toSummaries } from '../lib/catalog';
+import { agentBySlug } from './agents';
 
 /**
  * SEO e compartilhamento (Fase 5): /p/:slug (página pública leve renderizada no Worker, com meta
@@ -70,9 +72,10 @@ seoRoutes.get('/robots.txt', (c) =>
 
 seoRoutes.get('/sitemap.xml', async (c) => {
   const base = origin(c);
-  const { results } = await c.env.DB.prepare(
-    `SELECT a.slug, a.updated_at FROM agents a WHERE ${VISIBLE} ORDER BY a.slug LIMIT 1000`,
-  ).all<{ slug: string; updated_at: number }>();
+  const results = (await readCatalog(c.var.db))
+    .map((e) => ({ slug: e.slug, updated_at: e.updatedAt }))
+    .sort((x, y) => (x.slug < y.slug ? -1 : x.slug > y.slug ? 1 : 0))
+    .slice(0, 1000);
   const url = (path: string, lastmod?: number) => {
     const alts = SEO_LOCALES.map(
       (l) =>
@@ -90,13 +93,9 @@ seoRoutes.get('/sitemap.xml', async (c) => {
 });
 
 seoRoutes.get('/p/:slug', async (c) => {
-  const db = c.env.DB;
-  const row = await db
-    .prepare(
-      `SELECT ${SUMMARY_COLUMNS}, a.current_version_id, a.creator_user_id FROM agents a WHERE a.slug = ? AND ${VISIBLE}`,
-    )
-    .bind(c.req.param('slug'))
-    .first<AgentRow & { current_version_id: string; creator_user_id: string }>();
+  const db = c.var.db;
+  const found = await agentBySlug(db, c.req.param('slug'));
+  const row = found && isVisible(found) ? found : null;
   const lang = langOf(c.req.query('lang'));
   const t = T[lang];
   const base = origin(c);
@@ -108,16 +107,19 @@ seoRoutes.get('/p/:slug', async (c) => {
     );
   }
   const [summary] = await toSummaries(db, [row], null);
-  const tools = await db
-    .prepare('SELECT tool_key FROM agent_tools WHERE agent_version_id = ? ORDER BY tool_key')
-    .bind(row.current_version_id)
-    .all<{ tool_key: string }>();
-  const creator = await db
-    .prepare(
-      `SELECT handle, display_name FROM user_profiles WHERE user_id = ? AND profile_public = 1 AND handle IS NOT NULL`,
-    )
-    .bind(row.creator_user_id)
-    .first<{ handle: string; display_name: string | null }>();
+  const [version, owner] = await Promise.all([
+    db.get<VersionDoc>(C.versions, row.currentVersionId!),
+    db.get<UserDoc>(C.users, row.creatorUserId),
+  ]);
+  const tools = {
+    results: (version?.tools ?? [])
+      .map((t) => ({ tool_key: t.key }))
+      .sort((x, y) => (x.tool_key < y.tool_key ? -1 : 1)),
+  };
+  const creator =
+    owner?.profilePublic && owner.handle
+      ? { handle: owner.handle, display_name: owner.displayName }
+      : null;
 
   const path = `/p/${encodeURIComponent(row.slug)}`;
   const canonical = `${base}${path}${lang === 'en' ? '' : `?lang=${lang}`}`;
@@ -174,7 +176,7 @@ ${alts}
 <h1>${esc(row.name)}</h1>
 <p>${esc(row.description)}</p>
 ${creator ? `<p>${esc(t['by'] ?? '')} <a href="/creators/${encodeURIComponent(creator.handle)}">${esc(creator.display_name ?? creator.handle)}</a></p>` : ''}
-<p>${esc(t['rating'] ?? '')}: ${summary && summary.ratingAvg !== null ? `${summary.ratingAvg} (${summary.ratingCount})` : esc(t['noRatings'] ?? '')} · ${esc(t['installs'] ?? '')}: ${row.install_count}</p>
+<p>${esc(t['rating'] ?? '')}: ${summary && summary.ratingAvg !== null ? `${summary.ratingAvg} (${summary.ratingCount})` : esc(t['noRatings'] ?? '')} · ${esc(t['installs'] ?? '')}: ${row.installCount}</p>
 <h2>${esc(t['tools'] ?? '')}</h2>
 <ul>${tools.results.map((x) => `<li>${esc(x.tool_key)}</li>`).join('')}</ul>
 ${tools.results.some((x) => x.tool_key === 'ai.generate') ? '' : `<p>${esc(t['noAi'] ?? '')}</p>`}

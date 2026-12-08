@@ -1,10 +1,8 @@
 import type { PublicConfigResponse } from '@agenthub/shared';
-import { eq } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { aiStatus } from '../ai/provider';
-import { getDb } from '../db/client';
-import { featureFlags } from '../db/schema';
 import type { AppEnv } from '../env';
+import { flagEnabled } from '../lib/flags';
 import { turnstileState } from '../lib/turnstile';
 
 export const config = new Hono<AppEnv>();
@@ -14,12 +12,7 @@ export const config = new Hono<AppEnv>();
  * IA, push e cobrança são declarados como indisponíveis/desligados porque realmente não existem.
  */
 config.get('/', async (c) => {
-  const db = getDb(c.env.DB);
-  const [flag] = await db
-    .select({ enabled: featureFlags.enabled })
-    .from(featureFlags)
-    .where(eq(featureFlags.key, 'signup_open'))
-    .limit(1);
+  const signupFlag = await flagEnabled(c.var.db, 'signup_open', false);
 
   const state = turnstileState(c.env);
   const body: PublicConfigResponse = {
@@ -30,7 +23,7 @@ config.get('/', async (c) => {
     ai: { status: aiStatus(c.env) },
     push: { status: 'unavailable' },
     monetization: { enabled: false },
-    signupOpen: c.env.SIGNUP_OPEN === 'true' && flag?.enabled === 1,
+    signupOpen: c.env.SIGNUP_OPEN === 'true' && signupFlag,
   };
   return c.json(body);
 });

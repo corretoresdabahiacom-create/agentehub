@@ -14,6 +14,8 @@ if (existsSync(target)) {
 const content = [
   '# Gerado por scripts/setup-dev.mjs. NÃO versionar. Valores só para esta máquina.',
   'ENVIRONMENT=development',
+  '# Banco em memória (semântica do Firestore) para desenvolvimento sem credencial do Google.',
+  'DATA_BACKEND=memory',
   '# Anti-bot desligado SOMENTE no desenvolvimento local (a API recusa isso fora de development).',
   'TURNSTILE_MODE=disabled_dev',
   `PASSWORD_PEPPER=${randomBytes(32).toString('hex')}`,

@@ -8,7 +8,18 @@ import type {
   ValidateResponse,
 } from '@agenthub/shared';
 import { describe, expect, it } from 'vitest';
-import { call, db, signup } from './helpers';
+import { counterId } from '../src/lib/rate-limit';
+import {
+  C,
+  type AuditDoc,
+  type ExecutionDoc,
+  type OrganizationDoc,
+  type RateLimitDoc,
+  type UsageDoc,
+  type VersionDoc,
+  type WorkspaceDoc,
+} from '../src/db/model';
+import { addMemberDirect, call, findDoc, findDocs, patchDoc, signup, store } from './helpers';
 
 type U = Awaited<ReturnType<typeof signup>>;
 const ck = (u: U) => u.cookie ?? '';
@@ -42,44 +53,47 @@ async function newUser(): Promise<U> {
   expect(u.res.status).toBe(201);
   return u;
 }
-const count = async (sql: string, ...b: unknown[]) =>
-  (
-    await db()
-      .prepare(sql)
-      .bind(...b)
-      .first<{ n: number }>()
-  )?.n ?? 0;
+const execCount = (uid: string) =>
+  findDocs<ExecutionDoc>(C.executions, (e) => e.userId === uid).length;
+const execDoc = (id: string) => findDoc<ExecutionDoc>(C.executions, (e) => e.id === id)!;
 
-/** Cria organização de empresa + workspace + membros (a criação de empresas chega na Fase 4). */
+/** Cria organização de empresa + workspace + membros direto no banco (fixture). */
 async function company(owner: U, admin: U, member: U, outsiderCount = 0) {
   void outsiderCount;
   const org = crypto.randomUUID();
   const ws = crypto.randomUUID();
   const ownerId = await userId(owner);
-  const stmts = [
-    db()
-      .prepare(
-        `INSERT INTO organizations (id, name, slug, kind, owner_user_id) VALUES (?, 'Acme', ?, 'company', ?)`,
-      )
-      .bind(org, `acme-${org.slice(0, 8)}`, ownerId),
-    db()
-      .prepare(
-        `INSERT INTO workspaces (id, organization_id, name, slug) VALUES (?, ?, 'Main', 'main')`,
-      )
-      .bind(ws, org),
-  ];
+  const now = Date.now();
+  const orgDoc: OrganizationDoc = {
+    id: org,
+    name: 'Acme',
+    slug: `acme-${org.slice(0, 8)}`,
+    kind: 'company',
+    ownerUserId: ownerId,
+    createdAt: now,
+    updatedAt: now,
+  };
+  const wsDoc: WorkspaceDoc = {
+    id: ws,
+    organizationId: org,
+    organizationName: 'Acme',
+    organizationKind: 'company',
+    name: 'Main',
+    slug: 'main',
+    createdAt: now,
+    updatedAt: now,
+  };
+  await store().commit([
+    { kind: 'create', col: C.organizations, id: org, data: orgDoc },
+    { kind: 'create', col: C.workspaces, id: ws, data: wsDoc },
+  ]);
   for (const [u, role] of [
     [owner, 'owner'],
     [admin, 'admin'],
     [member, 'member'],
   ] as const) {
-    stmts.push(
-      db()
-        .prepare(`INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, ?)`)
-        .bind(ws, await userId(u), role),
-    );
+    await addMemberDirect(ws, await userId(u), role);
   }
-  await db().batch(stmts);
   return ws;
 }
 
@@ -149,16 +163,14 @@ describe('execução de agentes oficiais', () => {
 
     const uid = await userId(u);
     expect(
-      await count(
-        `SELECT COUNT(*) AS n FROM usage_records WHERE user_id = ? AND metric = 'execution'`,
-        uid,
+      findDocs<UsageDoc>(C.usage, (d) => d.userId === uid && d.metric === 'execution').reduce(
+        (n, d) => n + d.count,
+        0,
       ),
     ).toBe(1);
     expect(
-      await count(
-        `SELECT COUNT(*) AS n FROM audit_logs WHERE actor_user_id = ? AND action = 'execution.create'`,
-        uid,
-      ),
+      findDocs<AuditDoc>(C.audit, (d) => d.actorUserId === uid && d.action === 'execution.create')
+        .length,
     ).toBe(1);
     const list = await json<{ executions: unknown[]; total: number }>(
       await call('/api/executions', { cookie: ck(u) }),
@@ -177,9 +189,7 @@ describe('execução de agentes oficiais', () => {
     expect(e2.status).toBe(422);
     expect((await json<{ error: { code: string } }>(e2)).error.code).toBe('limit_input');
     expect((await run(u, 'research-assistant', { text: 'ok', evil: 1 })).status).toBe(400);
-    expect(await count('SELECT COUNT(*) AS n FROM agent_executions WHERE user_id = ?', uid)).toBe(
-      0,
-    );
+    expect(execCount(uid)).toBe(0);
   });
 
   it('cota diária por usuário recusa com 429 antes de criar execução', async () => {
@@ -187,19 +197,23 @@ describe('execução de agentes oficiais', () => {
     await install(u, 'research-assistant');
     const uid = await userId(u);
     const windowMs = 86_400_000;
-    await db()
-      .prepare('INSERT INTO rate_limit_counters (key, window_start, count) VALUES (?, ?, 50)')
-      .bind(`exec:user:${uid}`, Math.floor(Date.now() / windowMs) * windowMs)
-      .run();
+    const windowStart = Math.floor(Date.now() / windowMs) * windowMs;
+    const key = `exec:user:${uid}`;
+    await store().commit([
+      {
+        kind: 'set',
+        col: C.rateLimits,
+        id: counterId(key, windowStart),
+        data: { id: counterId(key, windowStart), key, windowStart, count: 50 },
+      },
+    ]);
     const r = await run(u, 'research-assistant', { text: NOTES });
     expect(r.status).toBe(429);
     expect(
       (await json<{ error: { code: string; details: { scope: string } } }>(r)).error.details.scope,
     ).toBe('user');
     expect(r.headers.get('retry-after')).toBeTruthy();
-    expect(await count('SELECT COUNT(*) AS n FROM agent_executions WHERE user_id = ?', uid)).toBe(
-      0,
-    );
+    expect(execCount(uid)).toBe(0);
   });
 });
 
@@ -247,14 +261,10 @@ describe('aprovação humana — conta individual (2º passo)', () => {
 
     const again = await post(u, `/api/executions/${d.id}/approve`, { confirm: true });
     expect(again.status).toBe(409);
+    expect(execDoc(d.id).artifacts.length).toBe(1);
     expect(
-      await count(`SELECT COUNT(*) AS n FROM execution_artifacts WHERE execution_id = ?`, d.id),
-    ).toBe(1);
-    expect(
-      await count(
-        `SELECT COUNT(*) AS n FROM audit_logs WHERE target_id = ? AND action = 'execution.approve'`,
-        d.id,
-      ),
+      findDocs<AuditDoc>(C.audit, (x) => x.targetId === d.id && x.action === 'execution.approve')
+        .length,
     ).toBe(1);
   });
 
@@ -288,10 +298,10 @@ describe('aprovação humana — conta individual (2º passo)', () => {
 
   it('aprovação pendente expira após 72h (no acesso) e não pode mais ser aprovada', async () => {
     const { u, d } = await pending();
-    await db()
-      .prepare('UPDATE execution_approvals SET created_at = ? WHERE execution_id = ?')
-      .bind(Date.now() - 73 * 3_600_000, d.id)
-      .run();
+    const e = execDoc(d.id);
+    await patchDoc(C.executions, d.id, {
+      approvals: e.approvals.map((x) => ({ ...x, createdAt: Date.now() - 73 * 3_600_000 })),
+    });
     const approve = await post(u, `/api/executions/${d.id}/approve`, { confirm: true });
     expect(approve.status).toBe(409);
     expect((await json<{ error: { code: string } }>(approve)).error.code).toBe('approval_expired');
@@ -345,11 +355,11 @@ describe('aprovação humana — workspace de empresa', () => {
     const after = await json<ExecutionDetail>(ok);
     expect(after.status).toBe('completed');
     expect(after.artifacts).toHaveLength(1);
-    const row = await db()
-      .prepare('SELECT approver_user_id, method FROM execution_approvals WHERE execution_id = ?')
-      .bind(d.id)
-      .first<{ approver_user_id: string; method: string }>();
-    expect(row).toEqual({ approver_user_id: await userId(admin), method: 'workspace_admin' });
+    const ap = execDoc(d.id).approvals.at(-1)!;
+    expect({ approver_user_id: ap.approverUserId, method: ap.method }).toEqual({
+      approver_user_id: await userId(admin),
+      method: 'workspace_admin',
+    });
     // o solicitante baixa o artefato; o admin também (aprovador)
     expect(
       (
@@ -375,21 +385,11 @@ describe('aprovação humana — workspace de empresa', () => {
     const final = await json<ExecutionDetail>(await get(owner, d.id));
     expect(['completed', 'canceled']).toContain(final.status);
     expect(final.artifacts.length).toBe(final.status === 'completed' ? 1 : 0);
-    // o índice único impede uma 2ª aprovação pendente para a mesma execução
-    await expect(
-      db().batch([
-        db()
-          .prepare(
-            `INSERT INTO execution_approvals (id, execution_id, requested_by, decision, method) VALUES (?, ?, ?, 'pending', 'workspace_admin')`,
-          )
-          .bind(crypto.randomUUID(), d.id, await userId(member)),
-        db()
-          .prepare(
-            `INSERT INTO execution_approvals (id, execution_id, requested_by, decision, method) VALUES (?, ?, ?, 'pending', 'workspace_admin')`,
-          )
-          .bind(crypto.randomUUID(), d.id, await userId(member)),
-      ]),
-    ).rejects.toThrow();
+    // a aprovação mora no próprio documento da execução: uma só, decidida uma única vez
+    const doc = execDoc(d.id);
+    expect(doc.approvals).toHaveLength(1);
+    expect(doc.approvals.filter((x) => x.decision === 'pending')).toHaveLength(0);
+    void member;
   });
 });
 
@@ -398,13 +398,13 @@ describe('nova tentativa (retry)', () => {
     const u = await newUser();
     await install(u, 'research-assistant');
     const d = await json<ExecutionDetail>(await run(u, 'research-assistant', { text: NOTES }));
-    await db()
-      .prepare(
-        `UPDATE agent_executions SET status = 'failed', error = 'tool_error', attempts = ?, output_json = NULL WHERE id = ?`,
-      )
-      .bind(attempts, d.id)
-      .run();
-    await db().prepare('DELETE FROM execution_artifacts WHERE execution_id = ?').bind(d.id).run();
+    await patchDoc(C.executions, d.id, {
+      status: 'failed',
+      error: 'tool_error',
+      attempts,
+      output: null,
+      artifacts: [],
+    });
     return { u, d };
   }
   it('reexecuta uma falha dentro do limite de tentativas e substitui os passos', async () => {
@@ -431,10 +431,7 @@ describe('nova tentativa (retry)', () => {
     const u = await newUser();
     await install(u, 'research-assistant');
     const d = await json<ExecutionDetail>(await run(u, 'research-assistant', { text: NOTES }));
-    await db()
-      .prepare(`UPDATE agent_executions SET status = 'running', updated_at = ? WHERE id = ?`)
-      .bind(Date.now() - 600_000, d.id)
-      .run();
+    await patchDoc(C.executions, d.id, { status: 'running', updatedAt: Date.now() - 600_000 });
     const after = await json<ExecutionDetail>(await get(u, d.id));
     expect(after.status).toBe('failed');
     expect(after.error).toBe('interrupted');
@@ -544,15 +541,10 @@ describe('construtor de agentes', () => {
     expect(b).toMatchObject({ status: 'completed', persisted: false });
     expect(b.output?.content).toContain('Solar');
     const uid = await userId(u);
-    expect(await count('SELECT COUNT(*) AS n FROM agent_executions WHERE user_id = ?', uid)).toBe(
+    expect(execCount(uid)).toBe(0);
+    expect(findDocs<RateLimitDoc>(C.rateLimits, (d) => d.key === `exec:user:${uid}`).length).toBe(
       0,
     );
-    expect(
-      await count(
-        `SELECT COUNT(*) AS n FROM rate_limit_counters WHERE key = ?`,
-        `exec:user:${uid}`,
-      ),
-    ).toBe(0);
   });
 
   it('publicar como privado instala e permite executar; editar cria novo rascunho sem afetar a versão vigente', async () => {
@@ -595,10 +587,7 @@ describe('construtor de agentes', () => {
       await post(u, `/api/my/agents/${agent?.id}/publish`, {}),
     );
     expect(repub).toMatchObject({ version: 2, versionStatus: 'published' });
-    const v1 = await db()
-      .prepare(`SELECT status FROM agent_versions WHERE agent_id = ? AND version = 1`)
-      .bind(agent?.id)
-      .first<{ status: string }>();
+    const v1 = findDoc<VersionDoc>(C.versions, (v) => v.agentId === agent?.id && v.version === 1);
     expect(v1?.status).toBe('deprecated');
   });
 
@@ -624,10 +613,8 @@ describe('construtor de agentes', () => {
     expect(pub).toMatchObject({ visibility: 'public', workspaceId: null });
     expect((await call(`/api/agents/${pub.slug}`)).status).toBe(200);
     expect(
-      await count(
-        `SELECT COUNT(*) AS n FROM audit_logs WHERE target_id = ? AND action = 'agent.publish'`,
-        agent?.id,
-      ),
+      findDocs<AuditDoc>(C.audit, (x) => x.targetId === agent?.id && x.action === 'agent.publish')
+        .length,
     ).toBe(1);
     // o criador já tem a instalação e executa; outro usuário precisa instalar primeiro
     expect((await json<ExecutionDetail>(await run(u, pub.slug, { text: NOTES }))).status).toBe(

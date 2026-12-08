@@ -16,7 +16,6 @@
     "dev:api": "npm run dev -w @agenthub/api",
     "dev:web": "npm run dev -w @agenthub/web",
     "db:generate": "npm run db:generate -w @agenthub/api",
-    "db:migrate:local": "npm run db:migrate:local -w @agenthub/api",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "lint": "eslint .",
     "format": "prettier --write .",

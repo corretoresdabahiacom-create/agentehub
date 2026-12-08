@@ -1,7 +1,8 @@
 /// <reference types="vite/client" />
 import { describe, expect, it } from 'vitest';
 import { requirePlatformAdmin } from '../src/middleware/authz';
-import { call, db, signup } from './helpers';
+import { call, signup, findDoc } from './helpers';
+import { C, type FlagDoc } from '../src/db/model';
 
 /**
  * R7: nenhuma rota de pagamento/assinatura/comissão existe. Qualquer caminho desse tipo deve
@@ -40,10 +41,8 @@ describe('monetização desligada (R7)', () => {
   });
 
   it('a flag monetization_enabled existe e está desligada', async () => {
-    const row = await db()
-      .prepare("SELECT enabled FROM feature_flags WHERE key = 'monetization_enabled'")
-      .first<{ enabled: number }>();
-    expect(row?.enabled).toBe(0);
+    const row = findDoc<FlagDoc>(C.flags, (f) => f.key === 'monetization_enabled');
+    expect(row?.enabled).toBe(false);
   });
 
   it('o código-fonte não declara rotas de cobrança', async () => {

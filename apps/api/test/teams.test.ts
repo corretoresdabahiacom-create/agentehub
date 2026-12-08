@@ -10,7 +10,15 @@ import type {
   WorkspaceUsage,
 } from '@agenthub/shared';
 import { describe, expect, it } from 'vitest';
-import { call, db, signup } from './helpers';
+import { call, findDoc, findDocs, patchDoc, signup, store } from './helpers';
+import {
+  C,
+  type AuditDoc,
+  type ExecutionDoc,
+  type InviteDoc,
+  type OrgMemberDoc,
+} from '../src/db/model';
+import type { Data } from '../src/db/store';
 
 type U = Awaited<ReturnType<typeof signup>>;
 const ck = (u: U) => u.cookie ?? '';
@@ -54,13 +62,8 @@ const members = async (u: U, wsId: string) =>
       await call(`/api/workspaces/${wsId}/members`, { cookie: ck(u) }),
     )
   ).members;
-const count = async (sql: string, ...b: unknown[]) =>
-  (
-    await db()
-      .prepare(sql)
-      .bind(...b)
-      .first<{ n: number }>()
-  )?.n ?? 0;
+const count = <T extends Data>(col: string, pred: (d: T) => boolean) =>
+  findDocs<T>(col, pred).length;
 
 describe('criar empresa e workspaces', () => {
   it('cria organization de empresa com workspace Main e o criador como owner', async () => {
@@ -69,17 +72,11 @@ describe('criar empresa e workspaces', () => {
     const m = (await me(u)).memberships.find((x) => x.workspaceId === wsId);
     expect(m).toMatchObject({ role: 'owner', organizationKind: 'company', workspaceName: 'Main' });
     expect(
-      await count(
-        `SELECT COUNT(*) AS n FROM organization_members WHERE organization_id = ? AND role = 'owner'`,
-        orgId,
-      ),
+      count<OrgMemberDoc>(C.orgMembers, (d) => d.organizationId === orgId && d.role === 'owner'),
     ).toBe(1);
-    expect(
-      await count(
-        `SELECT COUNT(*) AS n FROM audit_logs WHERE action = 'org.create' AND target_id = ?`,
-        orgId,
-      ),
-    ).toBe(1);
+    expect(count<AuditDoc>(C.audit, (d) => d.action === 'org.create' && d.targetId === orgId)).toBe(
+      1,
+    );
   });
   it('exige login, valida o nome e limita 3 empresas por usuário', async () => {
     expect((await call('/api/organizations', { body: { name: 'X Corp' } })).status).toBe(401);
@@ -132,23 +129,19 @@ describe('convite por link', () => {
     const { wsId } = await makeCompany(owner);
     const { inv, token } = await invite(owner, wsId);
     expect(token).toHaveLength(43);
-    const raw = await db()
-      .prepare('SELECT token_hash FROM organization_invites WHERE id = ?')
-      .bind(inv.id)
-      .first<{ token_hash: string }>();
-    expect(raw?.token_hash).not.toBe(token);
-    expect(raw?.token_hash).toMatch(/^[0-9a-f]{64}$/);
+    const raw = findDoc<InviteDoc>(C.invites, (d) => d.id === inv.id);
+    expect(raw?.tokenHash).not.toBe(token);
+    expect(raw?.tokenHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(JSON.stringify(store().dump(C.invites))).not.toContain(token);
     const list = await call(`/api/workspaces/${wsId}/invites`, { cookie: ck(owner) });
     const text = await list.text();
     expect(text).not.toContain(token);
     expect(JSON.parse(text).invites[0]).toMatchObject({ id: inv.id, active: true, useCount: 0 });
-    const audit = await db()
-      .prepare(
-        `SELECT metadata_json FROM audit_logs WHERE action = 'invite.create' AND target_id = ?`,
-      )
-      .bind(inv.id)
-      .first<{ metadata_json: string }>();
-    expect(audit?.metadata_json ?? '').not.toContain(token);
+    const audit = findDoc<AuditDoc>(
+      C.audit,
+      (d) => d.action === 'invite.create' && d.targetId === inv.id,
+    );
+    expect(JSON.stringify(audit?.metadata ?? null)).not.toContain(token);
   });
 
   it('pré-visualiza e aceita: vira membro com o papel do convite; segundo aceite não consome uso', async () => {
@@ -174,16 +167,10 @@ describe('convite por link', () => {
     const again = await send(guest, 'POST', `/api/invites/${token}/accept`);
     expect(again.status).toBe(200);
     expect((await json<InviteAccepted>(again)).alreadyMember).toBe(true);
-    const row = await db()
-      .prepare('SELECT use_count FROM organization_invites WHERE id = ?')
-      .bind(inv.id)
-      .first<{ use_count: number }>();
-    expect(row?.use_count).toBe(1);
+    const row = findDoc<InviteDoc>(C.invites, (d) => d.id === inv.id);
+    expect(row?.useCount).toBe(1);
     expect(
-      await count(
-        `SELECT COUNT(*) AS n FROM audit_logs WHERE action = 'invite.accept' AND target_id = ?`,
-        inv.id,
-      ),
+      count<AuditDoc>(C.audit, (d) => d.action === 'invite.accept' && d.targetId === inv.id),
     ).toBe(1);
   });
 
@@ -197,10 +184,7 @@ describe('convite por link', () => {
     expect(await code(bogus)).toBe('invite_invalid');
 
     const expired = await invite(owner, wsId);
-    await db()
-      .prepare('UPDATE organization_invites SET expires_at = ? WHERE id = ?')
-      .bind(Date.now() - 1000, expired.inv.id)
-      .run();
+    await patchDoc(C.invites, expired.inv.id, { expiresAt: Date.now() - 1000 });
     const revoked = await invite(owner, wsId);
     expect(
       (await send(owner, 'DELETE', `/api/workspaces/${wsId}/invites/${revoked.inv.id}`)).status,
@@ -345,9 +329,9 @@ describe('membros, papéis e remoção', () => {
       ).status,
     ).toBe(404);
     expect(
-      await count(
-        `SELECT COUNT(*) AS n FROM audit_logs WHERE action = 'member.role_change' AND workspace_id = ?`,
-        t.wsId,
+      count<AuditDoc>(
+        C.audit,
+        (d) => d.action === 'member.role_change' && d.workspaceId === t.wsId,
       ),
     ).toBe(1);
   });
@@ -371,10 +355,9 @@ describe('membros, papéis e remoção', () => {
     // removido perde o acesso (404) e a organização
     expect((await call(`/api/workspaces/${t.wsId}`, { cookie: ck(t.member) })).status).toBe(404);
     expect(
-      await count(
-        'SELECT COUNT(*) AS n FROM organization_members WHERE organization_id = ? AND user_id = ?',
-        t.orgId,
-        memberId,
+      count<OrgMemberDoc>(
+        C.orgMembers,
+        (d) => d.organizationId === t.orgId && d.userId === memberId,
       ),
     ).toBe(0);
     expect(
@@ -521,11 +504,7 @@ describe('histórico, uso e cota por membro', () => {
       (await json<{ error: { details: { scope: string } } }>(blocked)).error.details.scope,
     ).toBe('member');
     expect(
-      await count(
-        'SELECT COUNT(*) AS n FROM agent_executions WHERE user_id = ? AND workspace_id = ?',
-        mId,
-        wsId,
-      ),
+      count<ExecutionDoc>(C.executions, (d) => d.userId === mId && d.workspaceId === wsId),
     ).toBe(1);
 
     const usage = await json<WorkspaceUsage>(
@@ -560,10 +539,7 @@ describe('histórico, uso e cota por membro', () => {
     ).toBe(200);
     expect((await run()).status).toBe(201);
     expect(
-      await count(
-        `SELECT COUNT(*) AS n FROM audit_logs WHERE action = 'member.quota_set' AND workspace_id = ?`,
-        wsId,
-      ),
+      count<AuditDoc>(C.audit, (d) => d.action === 'member.quota_set' && d.workspaceId === wsId),
     ).toBe(3);
   });
 });

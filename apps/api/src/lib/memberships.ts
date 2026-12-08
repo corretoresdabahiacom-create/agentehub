@@ -1,22 +1,24 @@
 import type { MeResponse } from '@agenthub/shared';
-import { eq } from 'drizzle-orm';
-import type { Db } from '../db/client';
-import { organizations, workspaceMembers, workspaces } from '../db/schema';
+import { C, type WsMemberDoc } from '../db/model';
+import type { Reader } from '../db/store';
 
-/** Workspaces (e papel) de um usuário. A consulta parte sempre de workspace_members.user_id. */
-export async function loadMemberships(db: Db, userId: string): Promise<MeResponse['memberships']> {
-  return db
-    .select({
-      organizationId: organizations.id,
-      organizationName: organizations.name,
-      organizationKind: organizations.kind,
-      workspaceId: workspaces.id,
-      workspaceName: workspaces.name,
-      role: workspaceMembers.role,
-    })
-    .from(workspaceMembers)
-    .innerJoin(workspaces, eq(workspaces.id, workspaceMembers.workspaceId))
-    .innerJoin(organizations, eq(organizations.id, workspaces.organizationId))
-    .where(eq(workspaceMembers.userId, userId))
-    .orderBy(workspaces.createdAt);
+/** Workspaces (e papel) de um usuário. A consulta parte sempre de workspace_members.userId. */
+export async function loadMemberships(
+  db: Reader,
+  userId: string,
+): Promise<MeResponse['memberships']> {
+  const rows = await db.query<WsMemberDoc>(C.wsMembers, { where: [['userId', '==', userId]] });
+  return rows
+    .sort(
+      (a, b) =>
+        a.workspaceCreatedAt - b.workspaceCreatedAt || (a.workspaceId < b.workspaceId ? -1 : 1),
+    )
+    .map((m) => ({
+      organizationId: m.organizationId,
+      organizationName: m.organizationName,
+      organizationKind: m.organizationKind,
+      workspaceId: m.workspaceId,
+      workspaceName: m.workspaceName,
+      role: m.role,
+    }));
 }

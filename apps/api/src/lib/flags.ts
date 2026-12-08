@@ -1,20 +1,15 @@
+import { C, type FlagDoc } from '../db/model';
+import type { Reader } from '../db/store';
 import { HttpError } from './http';
 
 /** Lê uma feature flag. Flag ausente usa o padrão informado. */
-export async function flagEnabled(
-  db: D1Database,
-  key: string,
-  fallback: boolean,
-): Promise<boolean> {
-  const row = await db
-    .prepare('SELECT enabled FROM feature_flags WHERE key = ?')
-    .bind(key)
-    .first<{ enabled: number }>();
-  return row ? row.enabled === 1 : fallback;
+export async function flagEnabled(db: Reader, key: string, fallback: boolean): Promise<boolean> {
+  const f = await db.get<FlagDoc>(C.flags, key);
+  return f ? f.enabled : fallback;
 }
 
 export async function requireFlag(
-  db: D1Database,
+  db: Reader,
   key: string,
   code: string,
   message: string,

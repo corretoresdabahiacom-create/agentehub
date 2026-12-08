@@ -1,5 +1,5 @@
 import { expect, test, type Browser, type Page } from '@playwright/test';
-import { sql } from './db';
+import { promoteAdmin } from './db';
 
 const PASSWORD = 'correct-horse-battery';
 const BASE = 'http://localhost:5173';
@@ -42,7 +42,7 @@ test.describe('administração: moderação e feature flags', () => {
     await expect(reporter.page.getByTestId('report-sent')).toBeVisible();
 
     const admin = await signupUser(browser, 'admin');
-    sql(`UPDATE users SET platform_role='admin' WHERE email='${admin.email}'`);
+    await promoteAdmin(admin.email);
     await admin.page.goto('/admin');
     await expect(admin.page.getByRole('heading', { name: 'Administration' })).toBeVisible();
     await expect(admin.page.getByTestId('metrics')).toBeVisible();
@@ -76,7 +76,7 @@ test.describe('administração: moderação e feature flags', () => {
     browser,
   }) => {
     const admin = await signupUser(browser, 'flagadmin');
-    sql(`UPDATE users SET platform_role='admin' WHERE email='${admin.email}'`);
+    await promoteAdmin(admin.email);
     try {
       await admin.page.goto('/admin');
       await tab(admin.page, 'Flags');

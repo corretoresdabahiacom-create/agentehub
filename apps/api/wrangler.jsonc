@@ -3,19 +3,14 @@
   "name": "agenthub-api",
   "main": "src/index.ts",
   "compatibility_date": "2026-11-01",
-  // Somente D1 na Fase 1. KV e R2 NÃO são usados (ver docs/free-tier-limits.md).
-  // database_id é definido no provisionamento (wrangler d1 create); localmente não é necessário.
-  "d1_databases": [
-    {
-      "binding": "DB",
-      "database_name": "agenthub",
-      "migrations_dir": "migrations",
-    },
-  ],
-  // Valores NÃO secretos. Segredos (PASSWORD_PEPPER, TURNSTILE_SECRET_KEY) ficam em
+  // Banco: Cloud Firestore (plano Spark, sem cartão) via API REST; ver ADR 0007.
+  // A credencial (FIREBASE_SERVICE_ACCOUNT) é SEGREDO: `wrangler secret put`. KV, R2 e D1 não são usados.
+  // Valores NÃO secretos. Segredos (PASSWORD_PEPPER, TURNSTILE_SECRET_KEY, FIREBASE_SERVICE_ACCOUNT) ficam em
   // `wrangler secret put` em produção e em .dev.vars (gitignored) em desenvolvimento.
   "vars": {
     "ENVIRONMENT": "production",
+    "DATA_BACKEND": "firestore",
+    "FIREBASE_PROJECT_ID": "autohub-2911d",
     "TURNSTILE_MODE": "enforce",
     "TURNSTILE_SITE_KEY": "",
     "APP_ORIGINS": "",

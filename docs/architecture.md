@@ -5,12 +5,12 @@
 ```
 Navegador ──(mesma origem)──▶ Frontend estático (Vite build, PWA)
      │                              │
-     └────── /api/* ───────────────▶ Worker (Hono) ──▶ D1 (SQLite)
+     └────── /api/* ───────────────▶ Worker (Hono) ──▶ Cloud Firestore (REST, service account)
                                        └─▶ Turnstile siteverify (somente cadastro/login)
 ```
 
 - **API**: um Worker Hono. Rotas: `/api/health`, `/api/config`, `/api/auth/*`, `/api/workspaces/*`. Qualquer outra rota (inclusive `/api/billing*`) responde 404.
-- **Banco**: D1 com migrações Drizzle versionadas em `apps/api/migrations`. Seed idempotente só de configuração (`feature_flags`, `system_settings`), sem dados de demonstração.
+- **Banco**: Cloud Firestore (plano Spark) via API REST, atrás da interface `Store` (`apps/api/src/db`); testes usam o `MemoryStore` com a mesma semântica. Configuração inicial idempotente (flags, marca, categorias, 3 agentes oficiais) aplicada no primeiro acesso. Ver ADR 0007.
 - **Web**: SPA React. React Query para estado do servidor; i18next (EN/PT, estrutura ES pronta com fallback para EN); tema por `data-theme` + variáveis CSS.
 - **Compartilhado**: papéis, schemas Zod e tipos de resposta em `packages/shared` (uma só fonte de verdade para API e web).
 
@@ -33,7 +33,7 @@ Toda consulta parte do usuário da sessão: usuário → organização → works
 
 ## Rate limiting e caps
 
-Contadores de janela fixa na tabela `rate_limit_counters` (D1) com um único upsert `... DO UPDATE SET count = count + 1 WHERE count < limite RETURNING count`: **requisições bloqueadas não escrevem** (um ataque não consome a cota de 100 mil escritas/dia). KV não é usado (1.000 escritas/dia). Caps globais diários de cadastro e login protegem o free tier.
+Contadores de janela fixa na coleção `rate_limit_counters` (Firestore): a transação lê o contador e só escreve se houver saldo, então **requisições bloqueadas não escrevem** (um ataque não consome a cota de 20 mil escritas/dia). KV não é usado (1.000 escritas/dia). Caps globais diários de cadastro e login protegem o free tier.
 
 ## PWA
 

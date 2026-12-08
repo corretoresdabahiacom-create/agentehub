@@ -1,4 +1,6 @@
 import { REFERRAL_CODE_RE } from '@agenthub/shared';
+import { C, uniqueId, type ReferralDoc, type UniqueDoc } from '../db/model';
+import type { Store } from '../db/store';
 
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // sem 0/O/1/I (legível)
 
@@ -9,40 +11,45 @@ export function newReferralCode(): string {
 
 /**
  * Liga uma conta recém-criada ao indicador. Código inválido/inexistente é ignorado em silêncio
- * (não revela quais códigos existem). Sem créditos: só registra a atribuição.
+ * (não revela quais códigos existem). Sem créditos: só registra a atribuição. O documento do
+ * indicado tem o id do próprio usuário: cada pessoa é indicada no máximo uma vez.
  */
 export async function attributeSignup(
-  db: D1Database,
+  db: Store,
   newUserId: string,
   rawCode: string | undefined,
 ): Promise<void> {
   const code = rawCode?.trim().toUpperCase();
   if (!code || !REFERRAL_CODE_RE.test(code)) return;
   try {
-    await db
-      .prepare(
-        `INSERT INTO referrals (id, referrer_user_id, code, referred_user_id, status, created_at)
-         SELECT ?1, r.referrer_user_id, r.code, ?2, 'pending', ?3 FROM referrals r
-         WHERE r.code = ?4 AND r.referred_user_id IS NULL AND r.referrer_user_id <> ?2`,
-      )
-      .bind(crypto.randomUUID(), newUserId, Date.now(), code)
-      .run();
+    const owner = await db.get<UniqueDoc>(C.uniques, uniqueId('referral-code', code));
+    if (!owner || owner.ref === newUserId) return;
+    const doc: ReferralDoc = {
+      id: newUserId,
+      referrerUserId: owner.ref,
+      code,
+      referredUserId: newUserId,
+      status: 'pending',
+      convertedAt: null,
+      createdAt: Date.now(),
+    };
+    await db.commit([{ kind: 'create', col: C.referrals, id: newUserId, data: doc }]);
   } catch (err) {
     console.error('referral_attribution_failed', err instanceof Error ? err.name : 'error');
   }
 }
 
-/** Indicado vira `converted` na primeira execução concluída de verdade (nunca por clique/cadastro). */
-export async function convertReferral(db: D1Database, userId: string): Promise<void> {
+/**
+ * Chamado quando uma execução do usuário chega a `completed` (execução real, nunca clique ou
+ * cadastro): o indicado pendente vira `converted`.
+ */
+export async function convertReferral(db: Store, userId: string): Promise<void> {
   try {
-    await db
-      .prepare(
-        `UPDATE referrals SET status = 'converted', converted_at = ?2
-         WHERE referred_user_id = ?1 AND status = 'pending'
-           AND EXISTS (SELECT 1 FROM agent_executions WHERE user_id = ?1 AND status = 'completed')`,
-      )
-      .bind(userId, Date.now())
-      .run();
+    await db.tx(async (t) => {
+      const r = await t.get<ReferralDoc>(C.referrals, userId);
+      if (r?.status !== 'pending') return;
+      t.update(C.referrals, userId, { status: 'converted', convertedAt: Date.now() });
+    });
   } catch (err) {
     console.error('referral_convert_failed', err instanceof Error ? err.name : 'error');
   }

@@ -1,19 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import { rateLimit } from '../src/lib/rate-limit';
-import { db } from './helpers';
+import { C, type RateLimitDoc } from '../src/db/model';
+import { findDocs, store } from './helpers';
+
+const db = store;
 
 const key = () => `test:${crypto.randomUUID()}`;
 const NOW = Date.UTC(2026, 10, 9, 12, 0, 0);
 
 async function countOf(k: string): Promise<number> {
-  const row = await db()
-    .prepare('SELECT COALESCE(SUM(count), 0) AS c FROM rate_limit_counters WHERE key = ?1')
-    .bind(k)
-    .first<{ c: number }>();
-  return row?.c ?? 0;
+  return findDocs<RateLimitDoc>(C.rateLimits, (d) => d.key === k).reduce((n, d) => n + d.count, 0);
 }
 
-describe('rateLimit (janela fixa em D1)', () => {
+describe('rateLimit (janela fixa no Firestore)', () => {
   it('permite até o limite e bloqueia depois', async () => {
     const k = key();
     const results = [];
@@ -21,10 +20,14 @@ describe('rateLimit (janela fixa em D1)', () => {
     expect(results).toEqual([true, true, true, false, false]);
   });
 
-  it('requisições bloqueadas NÃO escrevem (não queimam o orçamento de escritas do D1)', async () => {
+  it('requisições bloqueadas NÃO escrevem (não queimam o orçamento de escritas do Firestore)', async () => {
     const k = key();
     for (let i = 0; i < 10; i++) await rateLimit(db(), k, 2, 60, NOW);
     expect(await countOf(k)).toBe(2);
+    // e cada bloqueio custa só a leitura: nenhuma escrita a mais
+    const before = store().stats.writes;
+    await rateLimit(db(), k, 2, 60, NOW);
+    expect(store().stats.writes).toBe(before);
   });
 
   it('janelas diferentes têm contadores independentes', async () => {

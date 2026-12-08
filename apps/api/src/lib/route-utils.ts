@@ -1,5 +1,6 @@
 import type { Context } from 'hono';
 import type { AppEnv } from '../env';
+import type { Store } from '../db/store';
 import { HttpError } from './http';
 import { rateLimit } from './rate-limit';
 
@@ -11,7 +12,7 @@ export function authOf(c: Context<AppEnv>) {
 
 /** Consome uma unidade do limite ou responde 429 (com Retry-After). */
 export async function limitOrThrow(
-  db: D1Database,
+  db: Store,
   key: string,
   limit: number,
   windowSec: number,
@@ -46,4 +47,23 @@ export function parseObject(text: string | null | undefined): Record<string, unk
   } catch {
     return {};
   }
+}
+
+/**
+ * Id vindo da URL/corpo que vai virar id de documento: só caracteres seguros (o Firestore recusa
+ * `/`, `.`/`..` e `__x__`). Valor fora do padrão => tratado como inexistente (404) pelo chamador.
+ */
+export function isSafeId(value: string | undefined | null): value is string {
+  return (
+    typeof value === 'string' &&
+    /^[A-Za-z0-9_@:.-]{1,200}$/.test(value) &&
+    value !== '.' &&
+    value !== '..' &&
+    !/^__.*__$/.test(value)
+  );
+}
+
+export function idOr404(value: string | undefined | null): string {
+  if (!isSafeId(value)) throw new HttpError(404, 'not_found');
+  return value;
 }

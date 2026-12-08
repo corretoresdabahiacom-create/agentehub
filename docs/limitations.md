@@ -3,8 +3,8 @@
 - **Sem funcionalidade de produto:** IA generativa, push, convites/empresas e painel admin chegam nas fases seguintes (marketplace: Fase 2; construtor e execução: Fase 3). A UI mostra “não configurado/indisponível”, nunca simula (R4/R5).
 - **PBKDF2 pode exceder 10 ms de CPU** no plano free (ver `security.md` e `adr/0002-pbkdf2-e-deploy.md`: decisão de manter, medir no primeiro deploy e, só se reprovar, derivar parte no cliente). Primeiro item a validar no deploy.
 - **R2 desabilitado:** exigência de cartão não confirmada (ver `free-tier-limits.md`).
-- **Deploy ainda não feito.** Decidido: um único Worker com Static Assets serve frontend e API (ADR 0002); falta configurar `assets` e provisionar D1/segredos. Hoje só roda local e no E2E.
-- **Histórico offline cifrado (IndexedDB)** continua adiado: o histórico de execuções existe, mas só no servidor (D1). Hoje o PWA guarda só shell e assets.
+- **Deploy ainda não feito.** Decidido: um único Worker com Static Assets serve frontend e API (ADR 0002); falta configurar `assets` e os segredos (incluindo `FIREBASE_SERVICE_ACCOUNT`). Hoje só roda local e no E2E.
+- **Histórico offline cifrado (IndexedDB)** continua adiado: o histórico de execuções existe, mas só no servidor (Firestore). Hoje o PWA guarda só shell e assets.
 - **Manifest estático:** nome e cores do PWA valem em tempo de build; a marca editável pelo admin (Fase 6) vale dentro do app.
 - **Idiomas:** EN e PT na interface; ES tem estrutura e fallback, sem traduções.
 - **Sem verificação de e-mail, recuperação de senha, 2FA ou login social.**
@@ -32,7 +32,7 @@
 - **Empresas (Fase 4):** criadas pela interface/API (máx. 3 por usuário, 5 workspaces por empresa, 50 membros por workspace).
 - **Cotas diárias** (50/usuário, 200/workspace, 3.000 globais) usam janelas fixas em UTC e `rate_limit_counters`; a recusa acontece antes de gravar a execução. Um pedido recusado por uma cota pode já ter consumido a cota mais ampla (contagem levemente pessimista).
 - **Teste de agente no construtor não é persistido** e a tabela `agent_tests` ainda não é usada.
-- **Máximo de 25 agentes por usuário**, 4.000 caracteres de instruções e 100.000 de saída, para proteger o orçamento de escritas do D1.
+- **Máximo de 25 agentes por usuário**, 4.000 caracteres de instruções e 100.000 de saída, para proteger o orçamento de escritas do banco.
 - **Publicar no marketplace é irreversível** na interface (público não volta a privado; só arquivar) e exige confirmação explícita.
 
 ## Fase 4
@@ -56,10 +56,20 @@
 
 ## Fase 6
 
-- **Admin só por SQL.** Não existe tela nem endpoint para promover alguém a admin (de propósito). Comando: `npx wrangler d1 execute agenthub --remote --command "UPDATE users SET platform_role='admin' WHERE email='voce@exemplo.com'"`. O cadastro ignora qualquer campo `platformRole`.
+- **Admin só direto no banco.** Não existe tela nem endpoint para promover alguém a admin (de propósito). No console do Firebase: Firestore → coleção `users` → documento do usuário (busque pelo campo `email`) → altere `platformRole` para `admin`. O cadastro ignora qualquer campo `platformRole`.
 - **Não entregue:** edição de marca/`system_settings` pelo painel; notificações ao usuário sobre moderação (e-mail/push); apelação de suspensão; remoção definitiva de dados; exportação de logs.
 - **Paginação simples** (25 itens por página, 50 nos logs), sem busca em todas as tabelas (usuários e agentes têm filtro).
-- **Métricas** são contagens diretas das tabelas no momento da consulta (sem série histórica, sem cache). Com muitos dados, cada consulta do painel custa leituras do D1 (ver `docs/free-tier-limits.md`).
+- **Métricas** são contagens diretas das tabelas no momento da consulta (sem série histórica, sem cache). Com muitos dados, cada consulta do painel custa leituras do Firestore (agregações `count`) (ver `docs/free-tier-limits.md`).
 - **Suspender usuário** encerra as sessões e bloqueia login, mas não cancela execuções já em andamento nem despublica os agentes dele; para isso, suspenda o agente.
 - **Flags:** `executions_enabled`, `public_publishing_open` e `signup_open` valem imediatamente. `monetization_enabled` é travada em desligado (R7): a API responde 422 `flag_locked`.
 - **Denúncias:** uma por usuário e agente; só agentes visíveis podem ser denunciados; limite de 10 por hora por usuário.
+
+## ADR 0007 — Firestore
+
+- **Cota gratuita muito menor que a do D1:** 50.000 leituras e 20.000 escritas por dia. É o teto real de uso (orçamento por ação em `free-tier-limits.md` §8).
+- **O backend REST não foi exercitado contra o Firestore real neste ambiente** (sem rede para o Google). Formato e erros estão cobertos com `fetch` simulado; o primeiro deploy precisa de um teste de fumaça (cadastro, login, catálogo, execução).
+- **Busca textual:** no marketplace, substring sobre o índice em memória. No admin, substring sobre no máximo 500 registros recentes (além disso, use os filtros).
+- **Índice do catálogo num documento só:** cerca de 1.000 agentes públicos no máximo (1 MiB), e o custo de CPU cresce com o tamanho.
+- **Nome do agente nas execuções é uma cópia do momento da execução:** renomear o agente não muda o histórico.
+- **E2E local usa o store em memória,** que é zerado a cada `wrangler dev`.
+- **Sem migração de dados:** o D1 nunca foi implantado, então não havia dados a transferir.

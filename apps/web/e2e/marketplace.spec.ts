@@ -140,7 +140,7 @@ test.describe('instalar, favoritar e avaliar', () => {
     await expect(page.getByTestId('review-form')).toHaveCount(0);
 
     // 3) Execução concluída (fixture no banco local): agora pode.
-    completeExecution(email, DOC);
+    await completeExecution(email, DOC);
     await page.reload();
     await expect(page.getByTestId('review-form')).toBeVisible();
     await page.getByLabel('5', { exact: true }).check();

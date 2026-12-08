@@ -1,12 +1,13 @@
+import { C, type RateLimitDoc } from '../db/model';
+import type { Store } from '../db/store';
+
 /**
- * Rate limit de janela fixa em D1 (tabela rate_limit_counters).
- *
- * Por que D1 e não KV: o KV free permite só 1.000 escritas/dia (docs/free-tier-limits.md), o que um
- * contador por requisição esgotaria em minutos. Aqui só endpoints sensíveis consomem escrita, e
- * requisições JÁ bloqueadas não escrevem (o UPDATE só ocorre enquanto count < limite), então um
- * atacante não consegue queimar o orçamento de escritas do D1 por trás de um bloqueio.
- * Limitação conhecida: o próprio teto de 100.000 requisições/dia do Workers free pode ser esgotado
- * por tráfego abusivo; isso não gera cobrança, apenas indisponibilidade (docs/limitations.md).
+ * Rate limit de janela fixa no Firestore (coleção rate_limit_counters, um documento por chave e
+ * janela). A transação LÊ o contador e só ESCREVE se ainda houver saldo: requisições já bloqueadas
+ * custam 1 leitura e nenhuma escrita (escritas são o recurso mais escasso do plano gratuito:
+ * 20.000/dia). Um atacante não consegue queimar escritas por trás de um bloqueio.
+ * Limitação conhecida: o teto do próprio plano (Workers 100k req/dia, Firestore 50k leituras/dia)
+ * pode ser esgotado por tráfego abusivo; isso não gera cobrança, só indisponibilidade.
  */
 export interface RateLimitResult {
   allowed: boolean;
@@ -14,8 +15,10 @@ export interface RateLimitResult {
   retryAfterSec: number;
 }
 
+export const counterId = (key: string, windowStart: number) => `${key}@${windowStart}`;
+
 export async function rateLimit(
-  db: D1Database,
+  db: Store,
   key: string,
   limit: number,
   windowSec: number,
@@ -24,26 +27,39 @@ export async function rateLimit(
   const windowMs = windowSec * 1000;
   const windowStart = Math.floor(nowMs / windowMs) * windowMs;
   const retryAfterSec = Math.max(1, Math.ceil((windowStart + windowMs - nowMs) / 1000));
+  const id = counterId(key, windowStart);
 
-  const row = await db
-    .prepare(
-      `INSERT INTO rate_limit_counters (key, window_start, count) VALUES (?1, ?2, 1)
-       ON CONFLICT (key, window_start) DO UPDATE SET count = count + 1 WHERE count < ?3
-       RETURNING count`,
-    )
-    .bind(key, windowStart, limit)
-    .first<{ count: number }>();
+  const allowed = await db.tx(async (t) => {
+    const cur = await t.get<RateLimitDoc>(C.rateLimits, id);
+    const count = cur?.count ?? 0;
+    if (count >= limit) return false;
+    t.set(C.rateLimits, id, { id, key, windowStart, count: count + 1 });
+    return true;
+  });
 
-  // Sem linha retornada: o WHERE falhou, ou seja, o limite já foi atingido.
-  const allowed = row !== null && row.count <= limit;
-
-  // Limpeza oportunista (~2% das chamadas) de janelas antigas, para a tabela não crescer sem fim.
+  // Limpeza oportunista (~2% das chamadas) de janelas antigas, em lotes pequenos.
   if (Math.random() < 0.02) {
-    await db
-      .prepare('DELETE FROM rate_limit_counters WHERE window_start < ?1')
-      .bind(nowMs - 2 * 24 * 3600 * 1000)
-      .run();
+    try {
+      const old = await db.query<RateLimitDoc>(C.rateLimits, {
+        where: [['windowStart', '<', nowMs - 2 * 24 * 3600 * 1000]],
+        orderBy: [['windowStart', 'asc']],
+        limit: 50,
+      });
+      await db.commit(old.map((d) => ({ kind: 'delete' as const, col: C.rateLimits, id: d.id })));
+    } catch (err) {
+      console.error('rate_limit_cleanup_failed', err instanceof Error ? err.name : 'error');
+    }
   }
 
   return { allowed, retryAfterSec };
+}
+
+/** Valor atual de um contador (painel admin). */
+export async function counterValue(db: Store, key: string, windowSec: number, nowMs = Date.now()) {
+  const windowMs = windowSec * 1000;
+  const doc = await db.get<RateLimitDoc>(
+    C.rateLimits,
+    counterId(key, Math.floor(nowMs / windowMs) * windowMs),
+  );
+  return doc?.count ?? 0;
 }

@@ -1,217 +1,166 @@
 import { describe, expect, it } from 'vitest';
-import { db } from './helpers';
+import { QueryShapeError } from '../src/db/indexes';
+import { MemoryStore } from '../src/db/memory-store';
+import { C, type FlagDoc, type SettingDoc } from '../src/db/model';
+import { AlreadyExistsError, inc, NotFoundError, DELETE_FIELD } from '../src/db/store';
+import { call, findDoc, signup, STRONG_PASSWORD, userByEmail } from './helpers';
 
-const run = (sql: string, ...params: unknown[]) =>
-  db()
-    .prepare(sql)
-    .bind(...params)
-    .run();
-const uuid = () => crypto.randomUUID();
+/**
+ * O Firestore não tem CHECK, FK nem UNIQUE: as garantias que o SQLite dava passam a ser da camada
+ * de dados (pré-condições, transações, travas de unicidade) e da aplicação (validação Zod). Estes
+ * testes fixam essas garantias e as regras do Firestore que o MemoryStore imita.
+ */
+const fresh = () => new MemoryStore({ strictIndexes: true });
 
-async function makeUser(): Promise<string> {
-  const id = uuid();
-  await run(
-    'INSERT INTO users (id, email, password_hash) VALUES (?1, ?2, ?3)',
-    id,
-    `${id}@x.test`,
-    'h',
-  );
-  return id;
-}
-
-async function makeWorkspace(userId: string): Promise<string> {
-  const org = uuid();
-  const ws = uuid();
-  await run(
-    'INSERT INTO organizations (id, name, slug, owner_user_id) VALUES (?1,?2,?3,?4)',
-    org,
-    'o',
-    org,
-    userId,
-  );
-  await run(
-    'INSERT INTO workspaces (id, organization_id, name, slug) VALUES (?1,?2,?3,?4)',
-    ws,
-    org,
-    'w',
-    'w',
-  );
-  return ws;
-}
-
-describe('integridade do schema (migrações reais)', () => {
-  it('seed: monetization_enabled existe e está DESLIGADA (R7)', async () => {
-    const row = await db()
-      .prepare("SELECT enabled FROM feature_flags WHERE key = 'monetization_enabled'")
-      .first<{ enabled: number }>();
-    expect(row?.enabled).toBe(0);
+describe('configuração inicial (seed)', () => {
+  it('monetization_enabled existe e está DESLIGADA (R7)', () => {
+    expect(findDoc<FlagDoc>(C.flags, (f) => f.key === 'monetization_enabled')?.enabled).toBe(false);
   });
-
-  it('seed: configurações de marca existem (editáveis no painel admin)', async () => {
-    const row = await db()
-      .prepare("SELECT value_json FROM system_settings WHERE key = 'brand.name'")
-      .first<{ value_json: string }>();
-    expect(JSON.parse(row?.value_json ?? 'null')).toBe('AI AgentHub');
+  it('configurações de marca existem (editáveis no painel admin)', () => {
+    const row = findDoc<SettingDoc>(C.settings, (d) => d.key === 'brand.name');
+    expect(JSON.parse(row?.valueJson ?? 'null')).toBe('AI AgentHub');
   });
+});
 
-  it('feature_flags só aceita 0 ou 1', async () => {
-    await expect(run("INSERT INTO feature_flags (key, enabled) VALUES ('x', 2)")).rejects.toThrow();
-  });
-
-  it('e-mail deve ser minúsculo', async () => {
+describe('garantias da camada de dados', () => {
+  it('create com pré-condição: o segundo create do mesmo id falha (unicidade)', async () => {
+    const s = fresh();
+    await s.commit([{ kind: 'create', col: 'x', id: 'a', data: { id: 'a', v: 1 } }]);
     await expect(
-      run(
-        'INSERT INTO users (id, email, password_hash) VALUES (?1, ?2, ?3)',
-        uuid(),
-        'Maiuscula@X.test',
-        'h',
-      ),
-    ).rejects.toThrow();
+      s.commit([{ kind: 'create', col: 'x', id: 'a', data: { id: 'a', v: 2 } }]),
+    ).rejects.toBeInstanceOf(AlreadyExistsError);
+    expect((await s.get('x', 'a'))?.['v']).toBe(1);
   });
 
-  it('e-mail é único', async () => {
-    const id = uuid();
-    const email = `${id}@x.test`;
-    await run('INSERT INTO users (id, email, password_hash) VALUES (?1, ?2, ?3)', id, email, 'h');
+  it('update exige documento existente; merge cria; incremento e remoção de campo', async () => {
+    const s = fresh();
     await expect(
-      run('INSERT INTO users (id, email, password_hash) VALUES (?1, ?2, ?3)', uuid(), email, 'h'),
-    ).rejects.toThrow();
+      s.commit([{ kind: 'update', col: 'x', id: 'nope', patch: { v: 1 } }]),
+    ).rejects.toBeInstanceOf(NotFoundError);
+    await s.commit([{ kind: 'merge', col: 'x', id: 'c', patch: { id: 'c', n: inc(2), tmp: 'y' } }]);
+    await s.commit([{ kind: 'merge', col: 'x', id: 'c', patch: { n: inc(3), tmp: DELETE_FIELD } }]);
+    expect(await s.get('x', 'c')).toEqual({ id: 'c', n: 5 });
   });
 
-  it('papéis e estados inválidos são rejeitados pelo banco', async () => {
-    const u = await makeUser();
-    const ws = await makeWorkspace(u);
+  it('commit é tudo-ou-nada: uma pré-condição falha => nada é gravado', async () => {
+    const s = fresh();
+    await s.commit([{ kind: 'create', col: 'x', id: 'taken', data: { id: 'taken' } }]);
     await expect(
-      run(
-        'INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?1,?2,?3)',
-        ws,
-        u,
-        'superuser',
-      ),
-    ).rejects.toThrow();
-    await expect(run("UPDATE users SET status = 'banido' WHERE id = ?1", u)).rejects.toThrow();
+      s.commit([
+        { kind: 'create', col: 'x', id: 'new', data: { id: 'new' } },
+        { kind: 'create', col: 'x', id: 'taken', data: { id: 'taken' } },
+      ]),
+    ).rejects.toBeInstanceOf(AlreadyExistsError);
+    expect(await s.get('x', 'new')).toBeNull();
   });
 
-  it('chaves estrangeiras são aplicadas', async () => {
-    await expect(run('INSERT INTO user_profiles (user_id) VALUES (?1)', uuid())).rejects.toThrow();
+  it('erro dentro da transação não grava nada', async () => {
+    const s = fresh();
+    await expect(
+      s.tx(async (t) => {
+        t.create('x', 'a', { id: 'a' });
+        throw new Error('boom');
+      }),
+    ).rejects.toThrow('boom');
+    expect(await s.get('x', 'a')).toBeNull();
   });
 
-  it('agente público não pode ter workspace; privado/workspace precisa ter', async () => {
-    const u = await makeUser();
-    const ws = await makeWorkspace(u);
-    const insert = (visibility: string, workspaceId: string | null) =>
-      run(
-        'INSERT INTO agents (id, workspace_id, creator_user_id, slug, name, visibility) VALUES (?1,?2,?3,?4,?5,?6)',
-        uuid(),
-        workspaceId,
-        u,
-        uuid(),
-        'a',
-        visibility,
-      );
-    await expect(insert('public', ws)).rejects.toThrow();
-    await expect(insert('private', null)).rejects.toThrow();
-    await expect(insert('workspace', null)).rejects.toThrow();
-    await insert('public', null);
-    await insert('private', ws);
+  it('transações concorrentes no mesmo documento não perdem atualização', async () => {
+    const s = fresh();
+    await s.commit([{ kind: 'create', col: 'x', id: 'n', data: { id: 'n', v: 0 } }]);
+    const bump = () =>
+      s.tx(async (t) => {
+        const cur = await t.get<{ id: string; v: number }>('x', 'n');
+        await new Promise((r) => setTimeout(r, 1));
+        t.set('x', 'n', { id: 'n', v: (cur?.v ?? 0) + 1 });
+      });
+    await Promise.all([bump(), bump(), bump()]);
+    expect((await s.get('x', 'n'))?.['v']).toBe(3);
   });
 
-  it('avaliação exige nota de 1 a 5', async () => {
-    const u = await makeUser();
-    const ws = await makeWorkspace(u);
-    const agent = uuid();
-    await run(
-      'INSERT INTO agents (id, workspace_id, creator_user_id, slug, name, visibility) VALUES (?1,?2,?3,?4,?5,?6)',
-      agent,
-      ws,
-      u,
-      uuid(),
+  it('recusa o que o Firestore recusa: undefined, NaN, id com barra, mesmo doc 2x, >1 MiB', async () => {
+    const s = fresh();
+    const bad = (data: Record<string, unknown>, id = 'a') =>
+      s.commit([{ kind: 'set', col: 'x', id, data: data as never }]);
+    await expect(bad({ v: undefined })).rejects.toThrow();
+    await expect(bad({ v: Number.NaN })).rejects.toThrow();
+    await expect(bad({ 'a.b': 1 })).rejects.toThrow();
+    await expect(bad({ v: 1 }, 'a/b')).rejects.toThrow();
+    await expect(bad({ v: 'x'.repeat(1_100_000) })).rejects.toThrow(/too large/);
+    await expect(
+      s.commit([
+        { kind: 'set', col: 'x', id: 'd', data: { id: 'd' } },
+        { kind: 'set', col: 'x', id: 'd', data: { id: 'd' } },
+      ]),
+    ).rejects.toThrow(/twice/);
+  });
+});
+
+describe('semântica de consulta do Firestore (imitada pelo MemoryStore)', () => {
+  const seedRows = async (s: MemoryStore) =>
+    s.commit([
+      { kind: 'set', col: 'r', id: 'a', data: { id: 'a', n: 2, tag: null } },
+      { kind: 'set', col: 'r', id: 'b', data: { id: 'b', n: 1, tag: 'x' } },
+      { kind: 'set', col: 'r', id: 'c', data: { id: 'c', tag: 'y' } },
+    ]);
+
+  it('ordenação exclui documentos sem o campo; != exclui null e ausentes', async () => {
+    const s = fresh();
+    await seedRows(s);
+    expect((await s.query('r', { orderBy: [['n', 'asc']] })).map((d) => d['id'])).toEqual([
+      'b',
       'a',
-      'private',
-    );
-    const inst = uuid();
-    await run(
-      'INSERT INTO agent_installations (id, agent_id, workspace_id, user_id) VALUES (?1,?2,?3,?4)',
-      inst,
-      agent,
-      ws,
-      u,
-    );
-    const review = (rating: number) =>
-      run(
-        'INSERT INTO agent_reviews (id, agent_id, user_id, installation_id, rating) VALUES (?1,?2,?3,?4,?5)',
-        uuid(),
-        agent,
-        u,
-        inst,
-        rating,
-      );
-    await expect(review(0)).rejects.toThrow();
-    await expect(review(6)).rejects.toThrow();
-    await review(5);
-  });
-
-  it('execução só aceita os 6 estados da máquina de estados', async () => {
-    const u = await makeUser();
-    const ws = await makeWorkspace(u);
-    const agent = uuid();
-    await run(
-      'INSERT INTO agents (id, workspace_id, creator_user_id, slug, name, visibility) VALUES (?1,?2,?3,?4,?5,?6)',
-      agent,
-      ws,
-      u,
-      uuid(),
+    ]);
+    expect((await s.query('r', { where: [['tag', '!=', 'x']] })).map((d) => d['id'])).toEqual([
+      'c',
+    ]);
+    expect((await s.query('r', { where: [['tag', '==', null]] })).map((d) => d['id'])).toEqual([
       'a',
-      'private',
-    );
-    const version = uuid();
-    await run(
-      'INSERT INTO agent_versions (id, agent_id, version, created_by) VALUES (?1,?2,1,?3)',
-      version,
-      agent,
-      u,
-    );
-    const exec = (status: string) =>
-      run(
-        'INSERT INTO agent_executions (id, agent_id, agent_version_id, workspace_id, user_id, status) VALUES (?1,?2,?3,?4,?5,?6)',
-        uuid(),
-        agent,
-        version,
-        ws,
-        u,
-        status,
-      );
-    await expect(exec('queued')).rejects.toThrow();
-    for (const s of [
-      'pending',
-      'running',
-      'awaiting_approval',
-      'completed',
-      'failed',
-      'canceled',
-    ]) {
-      await exec(s);
-    }
+    ]);
   });
 
-  it('convite não pode ser usado além de max_uses', async () => {
-    const u = await makeUser();
-    const ws = await makeWorkspace(u);
-    const org = (
-      await db()
-        .prepare('SELECT organization_id AS o FROM workspaces WHERE id = ?1')
-        .bind(ws)
-        .first<{ o: string }>()
-    )?.o;
+  it('consulta que exige índice composto não publicado falha (como em produção)', async () => {
+    const s = fresh();
+    await seedRows(s);
     await expect(
-      run(
-        'INSERT INTO organization_invites (id, organization_id, token_hash, created_by, expires_at, max_uses, use_count) VALUES (?1,?2,?3,?4,?5,1,2)',
-        uuid(),
-        org,
-        uuid(),
-        u,
-        Date.now() + 1000,
-      ),
-    ).rejects.toThrow();
+      s.query('r', {
+        where: [['tag', '==', 'x']],
+        orderBy: [['n', 'desc']],
+      }),
+    ).rejects.toBeInstanceOf(QueryShapeError);
+    await expect(
+      s.query('r', {
+        where: [
+          ['n', '>', 0],
+          ['tag', '>', 'a'],
+        ],
+      }),
+    ).rejects.toBeInstanceOf(QueryShapeError);
+  });
+});
+
+describe('invariantes garantidas pela aplicação', () => {
+  it('e-mail é único (a trava vence até em cadastros simultâneos)', async () => {
+    const email = `dup-${crypto.randomUUID()}@example.test`;
+    const body = { email, password: STRONG_PASSWORD };
+    const results = await Promise.all([
+      call('/api/auth/signup', { body }),
+      call('/api/auth/signup', { body }),
+    ]);
+    expect(results.map((r) => r.status).sort()).toEqual([201, 409]);
+  });
+
+  it('e-mail é guardado em minúsculas', async () => {
+    const email = `Mixed-${crypto.randomUUID()}@Example.TEST`;
+    const r = await call('/api/auth/signup', { body: { email, password: STRONG_PASSWORD } });
+    expect(r.status).toBe(201);
+    expect((await userByEmail(email.toLowerCase())).email).toBe(email.toLowerCase());
+  });
+
+  it('papel de plataforma e estado não vêm do cliente', async () => {
+    const { email } = await signup();
+    const u = await userByEmail(email);
+    expect(u.platformRole).toBe('user');
+    expect(u.status).toBe('active');
   });
 });

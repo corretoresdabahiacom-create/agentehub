@@ -4,7 +4,7 @@ Todas open source, sem custo, sem cartão. Itens fora do §5.1/§5.2 do briefing
 
 | Pacote                                                   | Uso                                     | Fora do briefing?                                                                                   |
 | -------------------------------------------------------- | --------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| hono, drizzle-orm, drizzle-kit, wrangler                 | API, ORM/migrações, CLI Cloudflare      | não                                                                                                 |
+| hono, wrangler                                           | API, CLI Cloudflare                     | não                                                                                                 |
 | zod                                                      | Validação compartilhada API/web         | não                                                                                                 |
 | nanoid                                                   | IDs                                     | **sim** — IDs curtos e seguros (`crypto` nativo por baixo); alternativa seria `crypto.randomUUID()` |
 | react, react-dom, react-router, @tanstack/react-query    | UI, rotas, estado de servidor           | não                                                                                                 |
@@ -13,7 +13,7 @@ Todas open source, sem custo, sem cartão. Itens fora do §5.1/§5.2 do briefing
 | lucide-react                                             | Ícones                                  | **sim** — ícones acessíveis, tree-shaken (2 ícones usados)                                          |
 | clsx                                                     | Composição de classes                   | **sim** — utilitário mínimo                                                                         |
 | vite, @vitejs/plugin-react, vite-plugin-pwa              | Build e PWA (manifest + service worker) | não (PWA §9)                                                                                        |
-| vitest, @cloudflare/vitest-plugin                        | Testes no runtime real (workerd + D1)   | não                                                                                                 |
+| vitest, @cloudflare/vitest-plugin                        | Testes no runtime real (workerd)        | não                                                                                                 |
 | @playwright/test                                         | E2E (Chrome do sistema)                 | não                                                                                                 |
 | eslint, typescript-eslint, prettier, globals, typescript | Qualidade                               | não                                                                                                 |
 
@@ -21,3 +21,5 @@ Auditoria: `npm audit --omit=dev` ⇒ 0 vulnerabilidades. Dev: 11 moderadas (ver
 
 Fase 2: nenhuma dependência nova. `msw` (instalado na Fase 1 e não usado) foi removido.
 `@types/node` (devDependency na raiz): tipos de Node para configs, scripts e Playwright (antes vinham transitivamente via `msw`).
+
+ADR 0007 (Firestore): `drizzle-orm` e `drizzle-kit` **removidos**. O acesso ao Firestore usa só `fetch` + WebCrypto (sem SDK do Google), então **nenhuma dependência nova**.

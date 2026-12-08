@@ -7,7 +7,8 @@ import type {
   ReferralView,
 } from '@agenthub/shared';
 import { describe, expect, it } from 'vitest';
-import { call, db, signup } from './helpers';
+import { call, signup, store } from './helpers';
+import { C } from '../src/db/model';
 
 type U = Awaited<ReturnType<typeof signup>>;
 const ck = (u: U) => u.cookie ?? '';
@@ -221,10 +222,7 @@ describe('indicação por link (referral)', () => {
     // a resposta do indicador não expõe quem foi indicado
     const raw = JSON.stringify(await json(await send(a, 'GET', '/api/referrals/me')));
     expect(raw).not.toContain(b.email);
-    const n = await db()
-      .prepare(`SELECT COUNT(*) AS n FROM referrals WHERE referred_user_id IS NOT NULL`)
-      .first<{ n: number }>();
-    expect(n?.n).toBeGreaterThanOrEqual(1);
+    expect(store().dump(C.referrals).length).toBeGreaterThanOrEqual(1);
   });
 
   it('código inexistente/malformado é ignorado em silêncio; conta não indica a si mesma; um indicado = uma atribuição', async () => {
@@ -237,13 +235,10 @@ describe('indicação por link (referral)', () => {
     await newUser(ref);
     await newUser(ref);
     expect((await json<ReferralView>(await send(a, 'GET', '/api/referrals/me'))).signups).toBe(2);
-    // índice único: o mesmo indicado não entra duas vezes
-    const dup = await db()
-      .prepare(
-        `INSERT INTO referrals (id, referrer_user_id, code, referred_user_id, status, created_at) SELECT ?, referrer_user_id, code, referred_user_id, 'pending', 1 FROM referrals WHERE referred_user_id IS NOT NULL LIMIT 1`,
-      )
-      .bind(crypto.randomUUID())
-      .run()
+    // o documento do indicado tem o id do próprio usuário: o mesmo indicado não entra duas vezes
+    const existing = store().dump(C.referrals)[0]!;
+    const dup = await store()
+      .commit([{ kind: 'create', col: C.referrals, id: String(existing['id']), data: existing }])
       .then(() => 'ok')
       .catch(() => 'blocked');
     expect(dup).toBe('blocked');

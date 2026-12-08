@@ -1,8 +1,16 @@
 import type { WorkspaceRole } from '@agenthub/shared';
+import type { Store } from './db/store';
 
 /** Bindings e variáveis do Worker. Segredos são opcionais no tipo: a ausência é tratada em runtime. */
 export interface Bindings {
-  DB: D1Database;
+  /** 'firestore' (padrão, produção) | 'memory' (testes/E2E local; recusado em produção). */
+  DATA_BACKEND?: string;
+  /** Id do projeto Firebase/Google Cloud (não é segredo). */
+  FIREBASE_PROJECT_ID?: string;
+  /** Banco do Firestore; vazio = '(default)'. */
+  FIREBASE_DATABASE_ID?: string;
+  /** SEGREDO (wrangler secret): JSON da service account com papel Cloud Datastore User. */
+  FIREBASE_SERVICE_ACCOUNT?: string;
   /** 'production' | 'development' | 'test'. */
   ENVIRONMENT: string;
   /** 'enforce' | 'disabled_dev'. 'disabled_dev' só vale com ENVIRONMENT=development. */
@@ -35,6 +43,8 @@ export interface AuthUser {
 export interface AuthContext {
   user: AuthUser;
   sessionId: string;
+  /** Hash do token usado nesta requisição (documento em `sessions`). */
+  tokenHash: string;
 }
 
 export interface WorkspaceContext {
@@ -47,6 +57,7 @@ export interface WorkspaceContext {
 }
 
 export interface Variables {
+  db: Store;
   auth: AuthContext | null;
   workspace: WorkspaceContext;
 }

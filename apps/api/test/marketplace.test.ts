@@ -5,22 +5,49 @@ import type {
   ReviewsResponse,
 } from '@agenthub/shared';
 import { describe, expect, it } from 'vitest';
-import { call, db, signup } from './helpers';
+import { MemoryStore } from '../src/db/memory-store';
+import {
+  C,
+  type AgentDoc,
+  type AuditDoc,
+  type CategoryDoc,
+  type ExecutionDoc,
+  type InstallationDoc,
+  type ReviewDoc,
+  type UserDoc,
+  type VersionDoc,
+} from '../src/db/model';
+import { OFFICIAL_AGENTS, seed } from '../src/db/seed';
+import { putAgents } from '../src/lib/catalog';
+import { applyRatingChange } from '../src/routes/agents';
+import { call, findDoc, findDocs, signup, store, userByEmail } from './helpers';
 
 const DAY = 24 * 3600 * 1000;
 
 // ------------------------------------------------------------------ fixtures
 let creatorId: string | null = null;
 async function creator(): Promise<string> {
-  if (creatorId) return creatorId;
+  if (creatorId && findDoc<UserDoc>(C.users, (u) => u.id === creatorId)) return creatorId;
   creatorId = crypto.randomUUID();
+  const now = Date.now();
   // Publicador de demonstração: hash inválido + suspenso => não consegue logar nunca.
-  await db()
-    .prepare(
-      `INSERT INTO users (id, email, password_hash, status) VALUES (?, ?, 'disabled', 'suspended')`,
-    )
-    .bind(creatorId, `publisher-${creatorId}@agenthub.invalid`)
-    .run();
+  const u: UserDoc = {
+    id: creatorId,
+    email: `publisher-${creatorId}@agenthub.invalid`,
+    passwordHash: 'disabled',
+    platformRole: 'user',
+    status: 'suspended',
+    emailVerifiedAt: null,
+    lastLoginAt: null,
+    createdAt: now,
+    updatedAt: now,
+    displayName: null,
+    locale: 'en',
+    bio: null,
+    handle: null,
+    profilePublic: false,
+  };
+  await store().commit([{ kind: 'create', col: C.users, id: u.id, data: u }]);
   return creatorId;
 }
 
@@ -31,6 +58,7 @@ interface AgentFixture {
   name: string;
 }
 
+/** Agente criado direto no banco, mantendo o índice do catálogo coerente (mesmo helper da API). */
 async function makeAgent(
   over: Partial<{
     name: string;
@@ -51,63 +79,55 @@ async function makeAgent(
   const visibility = over.visibility ?? 'public';
   const versionId = over.withVersion === false ? null : crypto.randomUUID();
   const by = await creator();
-  const stmts = [
-    db()
-      .prepare(
-        `INSERT INTO agents (id, workspace_id, creator_user_id, slug, name, description, visibility, status, current_version_id, is_demo, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)`,
-      )
-      .bind(
-        id,
-        visibility === 'public' ? null : (over.workspaceId ?? null),
-        by,
-        slug,
-        name,
-        over.description ?? 'A test agent',
-        visibility,
-        over.status ?? 'published',
-        versionId,
-        over.isDemo ? 1 : 0,
-        over.createdAt ?? Date.now(),
-      ),
-  ];
-  if (versionId) {
-    stmts.push(
-      db()
-        .prepare(
-          `INSERT INTO agent_versions (id, agent_id, version, objective, output_format, status, created_by)
-           VALUES (?, ?, 1, 'Do the thing', 'markdown', 'published', ?)`,
-        )
-        .bind(versionId, id, by),
-    );
-    for (const tool of over.tools ?? []) {
-      stmts.push(
-        db()
-          .prepare('INSERT INTO agent_tools (id, agent_version_id, tool_key) VALUES (?, ?, ?)')
-          .bind(crypto.randomUUID(), versionId, tool),
-      );
+  const createdAt = over.createdAt ?? Date.now();
+  const cats = findDocs<CategoryDoc>(C.categories, (c) => (over.categories ?? []).includes(c.slug));
+  const agent: AgentDoc = {
+    id,
+    workspaceId: visibility === 'public' ? null : (over.workspaceId ?? null),
+    creatorUserId: by,
+    slug,
+    name,
+    description: over.description ?? 'A test agent',
+    visibility,
+    status: over.status ?? 'published',
+    currentVersionId: versionId,
+    latestVersionId: versionId ?? crypto.randomUUID(),
+    latestVersion: 1,
+    latestVersionStatus: 'published',
+    isDemo: over.isDemo ?? false,
+    allowTemplate: false,
+    categoryIds: cats.map((c) => c.id),
+    ratingSum: 0,
+    ratingCount: 0,
+    installCount: 0,
+    createdAt,
+    updatedAt: createdAt,
+  };
+  await store().tx(async (t) => {
+    if (versionId) {
+      const v: VersionDoc = {
+        id: versionId,
+        agentId: id,
+        version: 1,
+        objective: 'Do the thing',
+        instructions: '',
+        outputFormat: 'markdown',
+        limits: {},
+        tools: (over.tools ?? []).map((key) => ({ key, config: {} })),
+        changelog: null,
+        status: 'published',
+        createdBy: by,
+        createdAt,
+      };
+      t.create(C.versions, versionId, v);
     }
-  }
-  for (const cat of over.categories ?? []) {
-    stmts.push(
-      db()
-        .prepare(
-          'INSERT INTO agent_categories (agent_id, category_id) SELECT ?, id FROM categories WHERE slug = ?',
-        )
-        .bind(id, cat),
-    );
-  }
-  await db().batch(stmts);
+    await putAgents(t, [{ before: null, after: agent }]);
+  });
   return { id, versionId, slug, name };
 }
 
 async function userIdOf(email: string): Promise<string> {
-  const row = await db()
-    .prepare('SELECT id FROM users WHERE email = ?')
-    .bind(email)
-    .first<{ id: string }>();
-  if (!row) throw new Error('usuário não encontrado');
-  return row.id;
+  return (await userByEmail(email)).id;
 }
 
 async function workspaceOf(cookie: string): Promise<string> {
@@ -123,7 +143,7 @@ async function install(cookie: string, slug: string, workspaceId: string) {
   return call(`/api/agents/${slug}/install`, { cookie, body: { workspaceId } });
 }
 
-/** Cria uma execução para a instalação (fixture direta: a execução real só existe na Fase 3). */
+/** Cria uma execução para a instalação (fixture direta no banco). */
 async function execution(
   agent: AgentFixture,
   userId: string,
@@ -132,28 +152,38 @@ async function execution(
   finishedAt: number | null,
   asUserId = userId,
 ) {
-  const inst = await db()
-    .prepare(
-      'SELECT id FROM agent_installations WHERE agent_id = ? AND user_id = ? AND workspace_id = ?',
-    )
-    .bind(agent.id, userId, workspaceId)
-    .first<{ id: string }>();
-  await db()
-    .prepare(
-      `INSERT INTO agent_executions (id, agent_id, agent_version_id, installation_id, workspace_id, user_id, status, finished_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .bind(
-      crypto.randomUUID(),
-      agent.id,
-      agent.versionId,
-      inst?.id ?? null,
-      workspaceId,
-      asUserId,
-      status,
-      finishedAt,
-    )
-    .run();
+  const inst = findDoc<InstallationDoc>(
+    C.installations,
+    (i) => i.agentId === agent.id && i.userId === userId && i.workspaceId === workspaceId,
+  );
+  const now = Date.now();
+  const e: ExecutionDoc = {
+    id: crypto.randomUUID(),
+    agentId: agent.id,
+    agentSlug: agent.slug,
+    agentName: agent.name,
+    agentVersionId: agent.versionId ?? '',
+    installationId: inst?.id ?? null,
+    workspaceId,
+    workspaceName: '',
+    organizationKind: 'personal',
+    userId: asUserId,
+    userEmail: '',
+    status: status as ExecutionDoc['status'],
+    input: {},
+    output: null,
+    error: null,
+    attempts: 1,
+    requiresAi: false,
+    startedAt: finishedAt,
+    finishedAt,
+    createdAt: finishedAt ?? now,
+    updatedAt: finishedAt ?? now,
+    steps: [],
+    approvals: [],
+    artifacts: [],
+  };
+  await store().commit([{ kind: 'create', col: C.executions, id: e.id, data: e }]);
 }
 
 async function catalog(qs: string, cookie?: string) {
@@ -164,7 +194,7 @@ async function catalog(qs: string, cookie?: string) {
 const marker = () => `zz${crypto.randomUUID().slice(0, 10).replace(/-/g, '')}`;
 
 // --------------------------------------------------------------------- testes
-describe('catálogo (público, dados reais do D1)', () => {
+describe('catálogo (público, dados reais do banco)', () => {
   it('lista somente agentes públicos, publicados e com versão vigente', async () => {
     const m = marker();
     const ok = await makeAgent({ name: `${m} visible` });
@@ -343,12 +373,7 @@ describe('página do agente', () => {
 
   it('o publicador de demonstração nunca consegue autenticar', async () => {
     await creator();
-    const email = (
-      await db()
-        .prepare('SELECT email FROM users WHERE id = ?')
-        .bind(creatorId)
-        .first<{ email: string }>()
-    )?.email;
+    const email = findDoc<UserDoc>(C.users, (u) => u.id === creatorId)?.email;
     const res = await call('/api/auth/login', { body: { email, password: 'disabled' } });
     expect(res.status).toBe(401);
   });
@@ -373,14 +398,9 @@ describe('instalar e favoritar', () => {
 
     expect((await install(a.cookie ?? '', agent.slug, wsA)).status).toBe(200);
     expect((await install(a.cookie ?? '', agent.slug, wsA)).status).toBe(200); // idempotente
-    const rows = await db()
-      .prepare(
-        'SELECT COUNT(*) AS n, MAX(installed_version_id) AS v FROM agent_installations WHERE agent_id = ?',
-      )
-      .bind(agent.id)
-      .first<{ n: number; v: string }>();
-    expect(rows?.n).toBe(1);
-    expect(rows?.v).toBe(agent.versionId);
+    const rows = findDocs<InstallationDoc>(C.installations, (i) => i.agentId === agent.id);
+    expect(rows.length).toBe(1);
+    expect(rows[0]?.installedVersionId).toBe(agent.versionId);
 
     const d = (await (
       await call(`/api/agents/${agent.slug}`, { cookie: a.cookie ?? '' })
@@ -394,14 +414,12 @@ describe('instalar e favoritar', () => {
     expect(d.installCount).toBe(1);
 
     // Auditoria da instalação, sem segredos.
-    const audit = await db()
-      .prepare(
-        "SELECT action, workspace_id, target_id FROM audit_logs WHERE action = 'agent.install' AND target_id = ?",
-      )
-      .bind(agent.id)
-      .all<{ workspace_id: string }>();
-    expect(audit.results.length).toBeGreaterThanOrEqual(1);
-    expect(audit.results[0]?.workspace_id).toBe(wsA);
+    const audit = findDocs<AuditDoc>(
+      C.audit,
+      (d) => d.action === 'agent.install' && d.targetId === agent.id,
+    );
+    expect(audit.length).toBeGreaterThanOrEqual(1);
+    expect(audit[0]?.workspaceId).toBe(wsA);
   });
 
   it('desinstala só a própria instalação e permite reinstalar', async () => {
@@ -645,18 +663,17 @@ describe('avaliações qualificadas', () => {
     expect(list.ratingCount).toBe(2);
     expect(list.ratingAvg).toBe(3.5);
 
-    await db()
-      .prepare("UPDATE agent_reviews SET status = 'hidden' WHERE agent_id = ? AND rating = 2")
-      .bind(agent.id)
-      .run();
+    // moderação (mesmo caminho do painel admin: ajusta a nota agregada na mesma transação)
+    const low = findDoc<ReviewDoc>(C.reviews, (r) => r.agentId === agent.id && r.rating === 2)!;
+    await store().tx(async (t) => {
+      t.update(C.reviews, low.id, { status: 'hidden' });
+      await applyRatingChange(t, agent.id, { sum: -2, count: -1 });
+    });
     list = (await (await call(`/api/agents/${agent.slug}/reviews`)).json()) as ReviewsResponse;
     expect(list.ratingCount).toBe(1);
     expect(list.ratingAvg).toBe(5);
     await review(people[1]?.cookie ?? '', agent.slug, 1);
-    const st = await db()
-      .prepare('SELECT status FROM agent_reviews WHERE agent_id = ? AND rating = 1')
-      .bind(agent.id)
-      .first<{ status: string }>();
+    const st = findDoc<ReviewDoc>(C.reviews, (r) => r.agentId === agent.id && r.rating === 1);
     expect(st?.status).toBe('hidden');
   });
 
@@ -687,40 +704,41 @@ describe('avaliações qualificadas', () => {
 
 describe('invariantes do marketplace', () => {
   const OFFICIAL = ['research-assistant', 'document-summarizer', 'social-media-planner'];
-  const files = import.meta.glob('../migrations/*.sql', {
-    query: '?raw',
-    import: 'default',
-    eager: true,
-  }) as Record<string, string>;
+  const EMPTY = [
+    C.reviews,
+    C.installations,
+    C.favorites,
+    C.executions,
+    C.reports,
+    C.referrals,
+    C.usage,
+  ];
 
-  it('nenhuma migração cria avaliações, instalações, favoritos, execuções ou aprovações (R5)', () => {
-    for (const [name, sql] of Object.entries(files)) {
-      expect(sql, name).not.toMatch(
-        /INSERT\s+(OR\s+\w+\s+)?INTO\s+`?(agent_reviews|agent_installations|favorites|agent_executions|execution_steps|execution_approvals|execution_artifacts|usage_records)`?\b/i,
-      );
+  it('a configuração inicial não cria avaliações, instalações, favoritos, execuções nem uso (R5)', async () => {
+    const fresh = new MemoryStore();
+    await seed(fresh);
+    for (const col of EMPTY) expect(fresh.dump(col), col).toHaveLength(0);
+    // idempotente: rodar de novo não cria nada
+    expect(await seed(fresh)).toBe(0);
+  });
+
+  it('só os 3 agentes oficiais são semeados (não demo, publicados, com versão vigente)', async () => {
+    const fresh = new MemoryStore();
+    await seed(fresh);
+    const agents = fresh.dump(C.agents) as AgentDoc[];
+    expect(agents.map((a) => a.slug).sort()).toEqual([...OFFICIAL].sort());
+    expect(OFFICIAL_AGENTS).toHaveLength(OFFICIAL.length);
+    for (const a of agents) {
+      expect(a).toMatchObject({ isDemo: false, status: 'published', visibility: 'public' });
+      expect(a.currentVersionId).not.toBeNull();
     }
   });
 
-  it('só a migração dos agentes oficiais cria agentes, e apenas os 3 oficiais (não demo)', () => {
-    for (const [name, sql] of Object.entries(files)) {
-      const inserts = /INSERT\s+(OR\s+\w+\s+)?INTO\s+`?(agents|agent_versions)`?\b/i.test(sql);
-      if (!name.includes('0005_seed_official_agents')) {
-        expect(inserts, name).toBe(false);
-        continue;
-      }
-      const agentRows = sql.match(/INTO agents \([^)]*\) VALUES \(([^;]*)\);/g) ?? [];
-      expect(agentRows).toHaveLength(OFFICIAL.length);
-      for (const slug of OFFICIAL) expect(sql).toContain(`'${slug}'`);
-      for (const row of agentRows) expect(row.trimEnd()).toMatch(/'published', '[^']+', 0\);$/);
-    }
-  });
-
-  it('o banco migrado contém os 3 agentes oficiais, marcados como não demo', async () => {
-    const { results } = await db()
-      .prepare(`SELECT slug, is_demo FROM agents WHERE slug IN (?, ?, ?) ORDER BY slug`)
-      .bind(...OFFICIAL)
-      .all<{ slug: string; is_demo: number }>();
+  it('o banco semeado contém os 3 agentes oficiais, marcados como não demo', async () => {
+    const results = findDocs<AgentDoc>(C.agents, (a) => OFFICIAL.includes(a.slug)).sort((x, y) =>
+      x.slug < y.slug ? -1 : 1,
+    );
     expect(results.map((r) => r.slug)).toEqual([...OFFICIAL].sort());
-    expect(results.every((r) => r.is_demo === 0)).toBe(true);
+    expect(results.every((r) => r.isDemo === false)).toBe(true);
   });
 });

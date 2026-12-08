@@ -1,5 +1,3 @@
-import { requireFlag } from '../lib/flags';
-import { convertReferral } from '../lib/growth';
 import {
   approveSchema,
   createExecutionSchema,
@@ -24,19 +22,34 @@ import {
 } from '@agenthub/shared';
 import { Hono, type Context } from 'hono';
 import { aiStatus, getAiProvider } from '../ai/provider';
-import { getDb } from '../db/client';
+import {
+  C,
+  installationId as installationDocId,
+  wsMemberId,
+  type AgentDoc,
+  type ApprovalDoc,
+  type ExecutionDoc,
+  type InstallationDoc,
+  type WsMemberDoc,
+} from '../db/model';
+import { WriteBatch, type Data, type Reader, type Store, type Where } from '../db/store';
 import type { AppEnv } from '../env';
-import { audit, type AuditAction } from '../lib/audit';
+import { auditInto, type AuditAction } from '../lib/audit';
 import {
   approvalExpiry,
-  artifactInsert,
+  artifactFor,
+  computeRun,
+  latestApproval,
   loadRunnableVersion,
-  runExecution,
+  recordUsage,
   type RunnableVersion,
 } from '../lib/executions';
+import { requireFlag } from '../lib/flags';
+import { convertReferral } from '../lib/growth';
 import { HttpError, parseJson } from '../lib/http';
-import { authOf, limitOrThrow, parseObject } from '../lib/route-utils';
+import { authOf, idOr404, isSafeId, limitOrThrow } from '../lib/route-utils';
 import { requireAuth } from '../middleware/authz';
+import { agentBySlug } from './agents';
 
 export const toolsRoutes = new Hono<AppEnv>();
 export const executionsRoutes = new Hono<AppEnv>();
@@ -57,74 +70,34 @@ const PAGE_SIZE = 20;
 
 // ------------------------------------------------------------------ utilidades
 
-interface ExecRow {
-  id: string;
-  agent_id: string;
-  agent_version_id: string;
-  installation_id: string | null;
-  workspace_id: string;
-  user_id: string;
-  status: ExecutionStatusName;
-  input_json: string;
-  output_json: string | null;
-  error: string | null;
-  attempts: number;
-  created_at: number;
-  finished_at: number | null;
-  updated_at: number;
-  agent_slug: string;
-  agent_name: string;
-  agent_status: string;
-  org_kind: string;
-  viewer_role: string | null;
+interface Viewing {
+  e: ExecutionDoc;
+  /** Papel de quem vê no workspace da execução (null se não for membro). */
+  viewerRole: string | null;
 }
 
 /** Execução visível a quem pediu ou, em workspace de empresa, a owner/admin. Senão 404. */
-async function loadExec(db: D1Database, id: string, viewerId: string): Promise<ExecRow> {
-  const row = await db
-    .prepare(
-      `SELECT e.id, e.agent_id, e.agent_version_id, e.installation_id, e.workspace_id, e.user_id, e.status,
-              e.input_json, e.output_json, e.error, e.attempts, e.created_at, e.finished_at, e.updated_at,
-              a.slug AS agent_slug, a.name AS agent_name, a.status AS agent_status, o.kind AS org_kind,
-              (SELECT m.role FROM workspace_members m WHERE m.workspace_id = e.workspace_id AND m.user_id = ?2) AS viewer_role
-       FROM agent_executions e
-       JOIN agents a ON a.id = e.agent_id
-       JOIN workspaces w ON w.id = e.workspace_id
-       JOIN organizations o ON o.id = w.organization_id
-       WHERE e.id = ?1`,
-    )
-    .bind(id, viewerId)
-    .first<ExecRow>();
-  if (!row) throw new HttpError(404, 'not_found');
+async function loadExec(db: Reader, id: string, viewerId: string): Promise<Viewing> {
+  if (!isSafeId(id)) throw new HttpError(404, 'not_found');
+  const e = await db.get<ExecutionDoc>(C.executions, id);
+  if (!e) throw new HttpError(404, 'not_found');
+  const m =
+    e.organizationKind === 'company' || e.userId !== viewerId
+      ? await db.get<WsMemberDoc>(C.wsMembers, wsMemberId(e.workspaceId, viewerId))
+      : null;
+  const viewerRole = m?.role ?? null;
   const isAdmin =
-    row.org_kind === 'company' && (row.viewer_role === 'owner' || row.viewer_role === 'admin');
-  if (row.user_id !== viewerId && !isAdmin) throw new HttpError(404, 'not_found');
-  return row;
+    e.organizationKind === 'company' && (viewerRole === 'owner' || viewerRole === 'admin');
+  if (e.userId !== viewerId && !isAdmin) throw new HttpError(404, 'not_found');
+  return { e, viewerRole };
 }
 
-interface ApprovalRow {
-  id: string;
-  decision: 'pending' | 'approved' | 'rejected';
-  method: 'workspace_admin' | 'self_second_step';
-  reason: string | null;
-  created_at: number;
-  decided_at: number | null;
-}
-const latestApproval = (db: D1Database, executionId: string) =>
-  db
-    .prepare(
-      `SELECT id, decision, method, reason, created_at, decided_at FROM execution_approvals
-       WHERE execution_id = ? ORDER BY created_at DESC, id DESC LIMIT 1`,
-    )
-    .bind(executionId)
-    .first<ApprovalRow>();
-
-const canDecide = (e: ExecRow, ap: ApprovalRow, viewerId: string, now: number) =>
+const canDecide = (v: Viewing, ap: ApprovalDoc, viewerId: string, now: number) =>
   ap.decision === 'pending' &&
-  now < approvalExpiry(ap.created_at) &&
+  now < approvalExpiry(ap.createdAt) &&
   (ap.method === 'self_second_step'
-    ? e.user_id === viewerId
-    : e.viewer_role === 'owner' || e.viewer_role === 'admin');
+    ? v.e.userId === viewerId
+    : v.viewerRole === 'owner' || v.viewerRole === 'admin');
 
 function mapTransition(status: ExecutionStatusName, event: ExecutionEvent): ExecutionStatusName {
   try {
@@ -136,134 +109,125 @@ function mapTransition(status: ExecutionStatusName, event: ExecutionEvent): Exec
   }
 }
 
-/** Execuções "penduradas" (queda do Worker no meio da execução) viram falha/cancelamento no acesso. */
-async function recoverStale(db: D1Database, e: ExecRow): Promise<ExecRow> {
+/** Execuções "penduradas" (queda no meio da execução) viram falha/cancelamento no acesso. */
+async function recoverStale(db: Store, v: Viewing): Promise<Viewing> {
+  const e = v.e;
   const now = Date.now();
-  if ((e.status !== 'running' && e.status !== 'pending') || now - e.updated_at < STALE_MS) return e;
+  if ((e.status !== 'running' && e.status !== 'pending') || now - e.updatedAt < STALE_MS) return v;
   const next = mapTransition(e.status, e.status === 'running' ? 'FAIL' : 'CANCEL');
-  const res = await db
-    .prepare(
-      `UPDATE agent_executions SET status = ?1, error = 'interrupted', finished_at = ?2, updated_at = ?2
-       WHERE id = ?3 AND status = ?4 AND updated_at = ?5`,
-    )
-
-    .bind(next, now, e.id, e.status, e.updated_at)
-    .run();
-  return res.meta.changes === 1
-    ? { ...e, status: next, error: 'interrupted', finished_at: now, updated_at: now }
-    : e;
+  const updated = await db.tx(async (t) => {
+    const cur = await t.get<ExecutionDoc>(C.executions, e.id);
+    if (!cur || cur.status !== e.status || cur.updatedAt !== e.updatedAt) return null;
+    const doc: ExecutionDoc = {
+      ...cur,
+      status: next,
+      error: 'interrupted',
+      finishedAt: now,
+      updatedAt: now,
+    };
+    t.set(C.executions, e.id, doc);
+    return doc;
+  });
+  return updated ? { ...v, e: updated } : v;
 }
 
 /** Expiração aplicada no acesso (sem cron): aprovação pendente vencida cancela a execução. */
-async function expireIfStale(db: D1Database, e: ExecRow, ap: ApprovalRow | null): Promise<boolean> {
+async function expireIfStale(db: Store, v: Viewing): Promise<Viewing | null> {
+  const e = v.e;
+  const ap = latestApproval(e);
   const now = Date.now();
   if (
     e.status !== 'awaiting_approval' ||
     !ap ||
     ap.decision !== 'pending' ||
-    now < approvalExpiry(ap.created_at)
+    now < approvalExpiry(ap.createdAt)
   ) {
-    return false;
+    return null;
   }
   mapTransition('awaiting_approval', 'CANCEL');
-  const res = await db.batch([
-    db
-      .prepare(
-        `UPDATE execution_approvals SET decision = 'rejected', reason = 'expired', decided_at = ?1 WHERE id = ?2 AND decision = 'pending'`,
-      )
-      .bind(now, ap.id),
-    db
-      .prepare(
-        `UPDATE agent_executions SET status = 'canceled', finished_at = ?1, updated_at = ?1
-         WHERE id = ?2 AND status = 'awaiting_approval' AND EXISTS (SELECT 1 FROM execution_approvals WHERE id = ?3 AND reason = 'expired')`,
-      )
-      .bind(now, e.id, ap.id),
-  ]);
-  if (res[1]?.meta.changes === 1) {
-    await audit(getDb(db), {
+  const updated = await db.tx(async (t) => {
+    const cur = await t.get<ExecutionDoc>(C.executions, e.id);
+    const curAp = cur ? latestApproval(cur) : null;
+    if (
+      !cur ||
+      cur.status !== 'awaiting_approval' ||
+      curAp?.id !== ap.id ||
+      curAp.decision !== 'pending'
+    ) {
+      return null;
+    }
+    const doc: ExecutionDoc = {
+      ...cur,
+      status: 'canceled',
+      finishedAt: now,
+      updatedAt: now,
+      approvals: cur.approvals.map((x) =>
+        x.id === ap.id ? { ...x, decision: 'rejected', reason: 'expired', decidedAt: now } : x,
+      ),
+    };
+    t.set(C.executions, e.id, doc);
+    auditInto(t, {
       action: 'execution.expire',
-      workspaceId: e.workspace_id,
+      workspaceId: e.workspaceId,
       targetType: 'execution',
       targetId: e.id,
     });
-  }
-  return true;
+    return doc;
+  });
+  return { ...v, e: updated ?? (await db.get<ExecutionDoc>(C.executions, e.id)) ?? e };
 }
 
-async function buildDetail(db: D1Database, e: ExecRow, viewerId: string): Promise<ExecutionDetail> {
+async function buildDetail(db: Reader, v: Viewing, viewerId: string): Promise<ExecutionDetail> {
+  const e = v.e;
   const now = Date.now();
-  const [stepsRes, ap, artRes, version] = await Promise.all([
-    db
-      .prepare(
-        'SELECT seq, name, status, error, output_json FROM execution_steps WHERE execution_id = ? ORDER BY seq',
-      )
-      .bind(e.id)
-      .all<{
-        seq: number;
-        name: string;
-        status: string;
-        error: string | null;
-        output_json: string | null;
-      }>(),
-    latestApproval(db, e.id),
-    db
-      .prepare(
-        'SELECT id, name, mime_type, size_bytes FROM execution_artifacts WHERE execution_id = ? ORDER BY created_at',
-      )
-      .bind(e.id)
-      .all<{ id: string; name: string; mime_type: string; size_bytes: number }>(),
-    loadRunnableVersion(db, e.agent_version_id),
-  ]);
-  let output: ExecutionDetail['output'] = null;
-  if (e.output_json && (e.status === 'completed' || e.status === 'awaiting_approval')) {
-    const o = parseObject(e.output_json);
-    if (typeof o['content'] === 'string' && typeof o['mimeType'] === 'string') {
-      output = { content: o['content'], mimeType: o['mimeType'] };
-    }
-  }
+  const version = await loadRunnableVersion(db, e.agentVersionId);
+  const ap = latestApproval(e);
+  const output =
+    e.output && (e.status === 'completed' || e.status === 'awaiting_approval')
+      ? { content: e.output.content, mimeType: e.output.mimeType }
+      : null;
   const approval: ApprovalView | null = ap
     ? {
         id: ap.id,
         decision: ap.decision,
         method: ap.method,
         reason: ap.reason,
-        createdAt: ap.created_at,
-        decidedAt: ap.decided_at,
-        expiresAt: approvalExpiry(ap.created_at),
-        canDecide: canDecide(e, ap, viewerId, now),
+        createdAt: ap.createdAt,
+        decidedAt: ap.decidedAt,
+        expiresAt: approvalExpiry(ap.createdAt),
+        canDecide: canDecide(v, ap, viewerId, now),
       }
     : null;
   return {
     id: e.id,
-    agentSlug: e.agent_slug,
-    agentName: e.agent_name,
-    workspaceId: e.workspace_id,
+    agentSlug: e.agentSlug,
+    agentName: e.agentName,
+    workspaceId: e.workspaceId,
     status: e.status,
-    createdAt: e.created_at,
-    finishedAt: e.finished_at,
-    input: parseObject(e.input_json) as ExecutionInput,
+    createdAt: e.createdAt,
+    finishedAt: e.finishedAt,
+    input: e.input as ExecutionInput,
     output,
     error: e.error,
     attempts: e.attempts,
     maxAttempts: version?.limits.maxAttempts ?? 1,
-    steps: stepsRes.results.map((s) => ({
-      seq: s.seq,
-      name: s.name,
-      status: s.status,
-      error: s.error,
-      preview:
-        typeof parseObject(s.output_json)['preview'] === 'string'
-          ? (parseObject(s.output_json)['preview'] as string)
-          : null,
-    })),
+    steps: [...e.steps]
+      .sort((a, b) => a.seq - b.seq)
+      .map((s) => ({
+        seq: s.seq,
+        name: s.name,
+        status: s.status,
+        error: s.error,
+        preview: s.preview,
+      })),
     approval,
-    artifacts: artRes.results.map((a) => ({
+    artifacts: e.artifacts.map((a) => ({
       id: a.id,
       name: a.name,
-      mimeType: a.mime_type,
-      sizeBytes: a.size_bytes,
+      mimeType: a.mimeType,
+      sizeBytes: a.sizeBytes,
     })),
-    mine: e.user_id === viewerId,
+    mine: e.userId === viewerId,
   };
 }
 
@@ -289,7 +253,7 @@ function preflight(c: Context<AppEnv>, version: RunnableVersion, input: Executio
     throw new HttpError(422, 'missing_input', 'Missing required input', { fields: missing });
 }
 
-async function consumeQuotas(db: D1Database, userId: string, workspaceId: string) {
+async function consumeQuotas(db: Store, userId: string, workspaceId: string) {
   await requireFlag(
     db,
     'executions_enabled',
@@ -314,17 +278,12 @@ async function consumeQuotas(db: D1Database, userId: string, workspaceId: string
     { scope: 'workspace' },
   );
   // Cota individual definida por owner/admin para este membro neste workspace (Fase 4).
-  const member = await db
-    .prepare(
-      `SELECT limit_value FROM usage_quotas WHERE scope = 'member' AND scope_id = ? AND metric = 'executions' AND period = 'day'`,
-    )
-    .bind(`${workspaceId}:${userId}`)
-    .first<{ limit_value: number }>();
-  if (member) {
+  const member = await db.get<WsMemberDoc>(C.wsMembers, wsMemberId(workspaceId, userId));
+  if (member && member.quotaPerDay !== null) {
     await limitOrThrow(
       db,
       `exec:member:${workspaceId}:${userId}`,
-      member.limit_value,
+      member.quotaPerDay,
       day,
       'quota_exceeded',
       { scope: 'member' },
@@ -348,116 +307,107 @@ approvalsRoutes.use('*', requireAuth);
 executionsRoutes.post('/', async (c) => {
   const a = authOf(c);
   const body = await parseJson(c, createExecutionSchema);
-  const db = c.env.DB;
-  const ws = await db
-    .prepare(
-      `SELECT w.id, o.kind FROM workspace_members m
-       JOIN workspaces w ON w.id = m.workspace_id JOIN organizations o ON o.id = w.organization_id
-       WHERE m.user_id = ? AND m.workspace_id = ?`,
-    )
-    .bind(a.user.id, body.workspaceId)
-    .first<{ id: string; kind: string }>();
+  const db = c.var.db;
+  const ws = isSafeId(body.workspaceId)
+    ? await db.get<WsMemberDoc>(C.wsMembers, wsMemberId(body.workspaceId, a.user.id))
+    : null;
   if (!ws) throw new HttpError(404, 'not_found');
 
-  const agent = await db
-    .prepare(
-      `SELECT id, slug, visibility, current_version_id, workspace_id, creator_user_id FROM agents
-       WHERE slug = ? AND status = 'published' AND current_version_id IS NOT NULL`,
-    )
-    .bind(body.agentSlug)
-    .first<{
-      id: string;
-      slug: string;
-      visibility: string;
-      current_version_id: string;
-      workspace_id: string | null;
-      creator_user_id: string;
-    }>();
+  const agent: AgentDoc | null = await agentBySlug(db, body.agentSlug);
+  if (!agent || agent.status !== 'published' || agent.currentVersionId === null) {
+    throw new HttpError(404, 'not_found');
+  }
   let installationId: string | null = null;
-  if (!agent) throw new HttpError(404, 'not_found');
   if (agent.visibility === 'public') {
     // Instalação do próprio usuário OU compartilhada: instalada por owner/admin numa empresa.
-    const mine = await db
-      .prepare(
-        `SELECT id FROM agent_installations WHERE agent_id = ? AND workspace_id = ? AND user_id = ? AND status = 'active'`,
-      )
-      .bind(agent.id, ws.id, a.user.id)
-      .first<{ id: string }>();
-    const shared =
-      mine ??
-      (ws.kind === 'company'
-        ? await db
-            .prepare(
-              `SELECT i.id FROM agent_installations i
-               JOIN workspace_members m ON m.workspace_id = i.workspace_id AND m.user_id = i.user_id AND m.role IN ('owner','admin')
-               WHERE i.agent_id = ? AND i.workspace_id = ? AND i.status = 'active' LIMIT 1`,
-            )
-            .bind(agent.id, ws.id)
-            .first<{ id: string }>()
-        : null);
+    const mine = await db.get<InstallationDoc>(
+      C.installations,
+      installationDocId(agent.id, ws.workspaceId, a.user.id),
+    );
+    let shared = mine?.status === 'active';
+    if (!shared && ws.organizationKind === 'company') {
+      const installs = await db.query<InstallationDoc>(C.installations, {
+        where: [
+          ['agentId', '==', agent.id],
+          ['workspaceId', '==', ws.workspaceId],
+          ['status', '==', 'active'],
+        ],
+        limit: 30,
+      });
+      const roles = await db.getMany<WsMemberDoc>(
+        C.wsMembers,
+        installs.map((i) => wsMemberId(ws.workspaceId, i.userId)),
+      );
+      shared = roles.some((m) => m?.role === 'owner' || m?.role === 'admin');
+    }
     if (!shared)
       throw new HttpError(403, 'not_installed', 'Install the agent in this workspace first');
-    installationId = mine?.id ?? null;
-  } else if (agent.visibility === 'workspace' && agent.workspace_id === ws.id) {
+    installationId = mine?.status === 'active' ? mine.id : null;
+  } else if (agent.visibility === 'workspace' && agent.workspaceId === ws.workspaceId) {
     // Biblioteca do workspace: qualquer membro executa, sem instalar.
     installationId = null;
   } else if (
     agent.visibility === 'private' &&
-    agent.creator_user_id === a.user.id &&
-    agent.workspace_id === ws.id
+    agent.creatorUserId === a.user.id &&
+    agent.workspaceId === ws.workspaceId
   ) {
-    const inst = await db
-      .prepare(
-        `SELECT id FROM agent_installations WHERE agent_id = ? AND workspace_id = ? AND user_id = ? AND status = 'active'`,
-      )
-      .bind(agent.id, ws.id, a.user.id)
-      .first<{ id: string }>();
-    installationId = inst?.id ?? null;
+    const inst = await db.get<InstallationDoc>(
+      C.installations,
+      installationDocId(agent.id, ws.workspaceId, a.user.id),
+    );
+    installationId = inst?.status === 'active' ? inst.id : null;
   } else {
     throw new HttpError(404, 'not_found');
   }
 
-  const version = await loadRunnableVersion(db, agent.current_version_id);
+  const version = await loadRunnableVersion(db, agent.currentVersionId);
   if (!version) throw new HttpError(409, 'agent_misconfigured', 'Agent is misconfigured');
   preflight(c, version, body.input);
-  await consumeQuotas(db, a.user.id, ws.id);
+  await consumeQuotas(db, a.user.id, ws.workspaceId);
 
   const id = crypto.randomUUID();
   const now = Date.now();
-  await db
-    .prepare(
-      `INSERT INTO agent_executions (id, agent_id, agent_version_id, installation_id, workspace_id, user_id, status, input_json, attempts, requires_ai, created_at, updated_at)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7, 0, 0, ?8, ?8)`,
-    )
-    .bind(
-      id,
-      agent.id,
-      version.id,
-      installationId,
-      ws.id,
-      a.user.id,
-      JSON.stringify(body.input),
-      now,
-    )
-    .run();
-  await audit(getDb(db), {
+  const pending: ExecutionDoc = {
+    id,
+    agentId: agent.id,
+    agentSlug: agent.slug,
+    agentName: agent.name,
+    agentVersionId: version.id,
+    installationId,
+    workspaceId: ws.workspaceId,
+    workspaceName: ws.workspaceName,
+    organizationKind: ws.organizationKind,
+    userId: a.user.id,
+    userEmail: a.user.email,
+    status: 'pending',
+    input: body.input as Data,
+    output: null,
+    error: null,
+    attempts: 0,
+    requiresAi: false,
+    startedAt: null,
+    finishedAt: null,
+    createdAt: now,
+    updatedAt: now,
+    steps: [],
+    approvals: [],
+    artifacts: [],
+  };
+  const { doc, outcome } = computeRun(pending, version, body.input, ws.organizationKind);
+  // Um commit: execução já no estado final + uso + auditoria (nada fica pela metade).
+  const batch = new WriteBatch().create(C.executions, id, doc);
+  recordUsage(batch, ws.workspaceId, a.user.id, now);
+  auditInto(batch, {
     action: 'execution.create',
     actorUserId: a.user.id,
-    workspaceId: ws.id,
+    workspaceId: ws.workspaceId,
     targetType: 'execution',
     targetId: id,
     metadata: { agent: agent.slug },
   });
-  await runExecution(db, {
-    executionId: id,
-    version,
-    input: body.input,
-    userId: a.user.id,
-    workspaceId: ws.id,
-    orgKind: ws.kind,
-  });
-  await convertReferral(db, a.user.id);
-  return c.json(await buildDetail(db, await loadExec(db, id, a.user.id), a.user.id), 201);
+  await db.commit(batch.writes);
+  if (outcome === 'completed') await convertReferral(db, a.user.id);
+  return c.json(await buildDetail(db, { e: doc, viewerRole: ws.role }, a.user.id), 201);
 });
 
 // ------------------------------------------------------------------ listar
@@ -466,113 +416,119 @@ executionsRoutes.get('/', async (c) => {
   const a = authOf(c);
   const q = executionListQuerySchema.safeParse(c.req.query());
   if (!q.success) throw new HttpError(400, 'validation_error', 'Invalid query');
-  const where = ['e.user_id = ?'];
-  const binds: Array<string | number> = [a.user.id];
+  const where: Where[] = [['userId', '==', a.user.id]];
   if (q.data.workspaceId) {
-    where.push('e.workspace_id = ?');
-    binds.push(q.data.workspaceId);
+    if (!isSafeId(q.data.workspaceId))
+      throw new HttpError(400, 'validation_error', 'Invalid query');
+    where.push(['workspaceId', '==', q.data.workspaceId]);
   }
-  if (q.data.status) {
-    where.push('e.status = ?');
-    binds.push(q.data.status);
-  }
-  const w = where.join(' AND ');
-  const [rows, count] = await c.env.DB.batch([
-    c.env.DB.prepare(
-      `SELECT e.id, e.workspace_id, e.status, e.created_at, e.finished_at, a.slug, a.name FROM agent_executions e
-         JOIN agents a ON a.id = e.agent_id WHERE ${w} ORDER BY e.created_at DESC, e.id LIMIT ? OFFSET ?`,
-    ).bind(...binds, PAGE_SIZE, (q.data.page - 1) * PAGE_SIZE),
-    c.env.DB.prepare(`SELECT COUNT(*) AS n FROM agent_executions e WHERE ${w}`).bind(...binds),
+  if (q.data.status) where.push(['status', '==', q.data.status]);
+  const db = c.var.db;
+  const [rows, total] = await Promise.all([
+    db.query<ExecutionDoc>(C.executions, {
+      where,
+      orderBy: [['createdAt', 'desc']],
+      limit: PAGE_SIZE,
+      offset: (q.data.page - 1) * PAGE_SIZE,
+    }),
+    db.count(C.executions, where),
   ]);
   const body: ExecutionListResponse = {
-    executions: (
-      rows as D1Result<{
-        id: string;
-        workspace_id: string;
-        status: ExecutionStatusName;
-        created_at: number;
-        finished_at: number | null;
-        slug: string;
-        name: string;
-      }>
-    ).results.map((r) => ({
+    executions: rows.map((r) => ({
       id: r.id,
-      agentSlug: r.slug,
-      agentName: r.name,
-      workspaceId: r.workspace_id,
+      agentSlug: r.agentSlug,
+      agentName: r.agentName,
+      workspaceId: r.workspaceId,
       status: r.status,
-      createdAt: r.created_at,
-      finishedAt: r.finished_at,
+      createdAt: r.createdAt,
+      finishedAt: r.finishedAt,
     })),
     page: q.data.page,
     pageSize: PAGE_SIZE,
-    total: ((count as D1Result<{ n: number }>).results[0]?.n ?? 0) as number,
+    total,
   };
   return c.json(body);
 });
 
 approvalsRoutes.get('/', async (c) => {
   const a = authOf(c);
+  const db = c.var.db;
   const cutoff = Date.now() - PLATFORM_LIMITS.approvalTtlHours * 3_600_000;
-  const { results } = await c.env.DB.prepare(
-    `SELECT ap.execution_id, a.name AS agent_name, e.workspace_id, w.name AS workspace_name, ap.method, ap.created_at
-     FROM execution_approvals ap
-     JOIN agent_executions e ON e.id = ap.execution_id AND e.status = 'awaiting_approval'
-     JOIN agents a ON a.id = e.agent_id
-     JOIN workspaces w ON w.id = e.workspace_id
-     JOIN organizations o ON o.id = w.organization_id
-     WHERE ap.decision = 'pending' AND ap.created_at > ?1 AND (
-       (ap.method = 'self_second_step' AND e.user_id = ?2) OR
-       (ap.method = 'workspace_admin' AND o.kind = 'company' AND EXISTS (
-          SELECT 1 FROM workspace_members m WHERE m.workspace_id = e.workspace_id AND m.user_id = ?2 AND m.role IN ('owner','admin'))))
-     ORDER BY ap.created_at DESC LIMIT 50`,
-  )
-    .bind(cutoff, a.user.id)
-    .all<{
-      execution_id: string;
-      agent_name: string;
-      workspace_id: string;
-      workspace_name: string;
-      method: PendingApprovalItem['method'];
-      created_at: number;
-    }>();
-  const approvals: PendingApprovalItem[] = results.map((r) => ({
-    executionId: r.execution_id,
-    agentName: r.agent_name,
-    workspaceId: r.workspace_id,
-    workspaceName: r.workspace_name,
-    method: r.method,
-    createdAt: r.created_at,
-    expiresAt: approvalExpiry(r.created_at),
-  }));
-  return c.json({ approvals });
+  // (1) segundo passo do próprio usuário; (2) workspaces de empresa onde ele é owner/admin.
+  const memberships = await db.query<WsMemberDoc>(C.wsMembers, {
+    where: [['userId', '==', a.user.id]],
+  });
+  const adminWs = memberships
+    .filter((m) => m.organizationKind === 'company' && (m.role === 'owner' || m.role === 'admin'))
+    .map((m) => m.workspaceId);
+  const mine = await db.query<ExecutionDoc>(C.executions, {
+    where: [
+      ['userId', '==', a.user.id],
+      ['status', '==', 'awaiting_approval'],
+    ],
+    limit: 200,
+  });
+  const chunks: string[][] = [];
+  for (let i = 0; i < adminWs.length; i += 30) chunks.push(adminWs.slice(i, i + 30));
+  const asAdmin = (
+    await Promise.all(
+      chunks.map((ids) =>
+        db.query<ExecutionDoc>(C.executions, {
+          where: [
+            ['workspaceId', 'in', ids],
+            ['status', '==', 'awaiting_approval'],
+          ],
+          limit: 200,
+        }),
+      ),
+    )
+  ).flat();
+  const seen = new Set<string>();
+  const items: PendingApprovalItem[] = [];
+  for (const e of [...mine, ...asAdmin]) {
+    if (seen.has(e.id)) continue;
+    seen.add(e.id);
+    const ap = latestApproval(e);
+    if (!ap || ap.decision !== 'pending' || ap.createdAt <= cutoff) continue;
+    const allowed =
+      (ap.method === 'self_second_step' && e.userId === a.user.id) ||
+      (ap.method === 'workspace_admin' &&
+        e.organizationKind === 'company' &&
+        adminWs.includes(e.workspaceId));
+    if (!allowed) continue;
+    items.push({
+      executionId: e.id,
+      agentName: e.agentName,
+      workspaceId: e.workspaceId,
+      workspaceName: e.workspaceName,
+      method: ap.method,
+      createdAt: ap.createdAt,
+      expiresAt: approvalExpiry(ap.createdAt),
+    });
+  }
+  items.sort((x, y) => y.createdAt - x.createdAt);
+  return c.json({ approvals: items.slice(0, 50) });
 });
 
 // ------------------------------------------------------------------ detalhe
 
 executionsRoutes.get('/:id', async (c) => {
   const a = authOf(c);
-  const db = c.env.DB;
-  let e = await loadExec(db, c.req.param('id'), a.user.id);
-  e = await recoverStale(db, e);
-  if (await expireIfStale(db, e, await latestApproval(db, e.id)))
-    e = await loadExec(db, e.id, a.user.id);
-  await convertReferral(db, e.user_id);
-  return c.json(await buildDetail(db, e, a.user.id));
+  const db = c.var.db;
+  let v = await loadExec(db, c.req.param('id'), a.user.id);
+  v = await recoverStale(db, v);
+  v = (await expireIfStale(db, v)) ?? v;
+  return c.json(await buildDetail(db, v, a.user.id));
 });
 
 executionsRoutes.get('/:id/artifacts/:artifactId', async (c) => {
   const a = authOf(c);
-  const e = await loadExec(c.env.DB, c.req.param('id'), a.user.id);
-  const art = await c.env.DB.prepare(
-    'SELECT name, mime_type, content_text FROM execution_artifacts WHERE id = ? AND execution_id = ?',
-  )
-    .bind(c.req.param('artifactId'), e.id)
-    .first<{ name: string; mime_type: string; content_text: string }>();
-  if (!art || e.status !== 'completed') throw new HttpError(404, 'not_found');
-  return new Response(art.content_text, {
+  const { e } = await loadExec(c.var.db, c.req.param('id'), a.user.id);
+  const art = e.artifacts.find((x) => x.id === c.req.param('artifactId'));
+  if (!art || e.status !== 'completed' || !e.output) throw new HttpError(404, 'not_found');
+  return new Response(e.output.content, {
     headers: {
-      'content-type': `${art.mime_type}; charset=utf-8`,
+      'content-type': `${art.mimeType}; charset=utf-8`,
       'content-disposition': `attachment; filename="${art.name.replace(/[^\w.-]/g, '_')}"`,
       'x-content-type-options': 'nosniff',
       'cache-control': 'private, no-store',
@@ -585,77 +541,75 @@ executionsRoutes.get('/:id/artifacts/:artifactId', async (c) => {
 
 async function decide(c: Context<AppEnv>, decision: 'approved' | 'rejected') {
   const a = authOf(c);
-  const db = c.env.DB;
+  const db = c.var.db;
   const parsed =
     decision === 'approved' ? await parseJson(c, approveSchema) : await parseJson(c, rejectSchema);
-  let e = await loadExec(db, c.req.param('id') ?? '', a.user.id);
-  const ap = await latestApproval(db, e.id);
-  if (await expireIfStale(db, e, ap))
+  let v = await loadExec(db, idOr404(c.req.param('id')), a.user.id);
+  if (await expireIfStale(db, v))
     throw new HttpError(409, 'approval_expired', 'The approval request expired');
-  if (e.status !== 'awaiting_approval' || !ap || ap.decision !== 'pending') {
+  const ap = latestApproval(v.e);
+  if (v.e.status !== 'awaiting_approval' || !ap || ap.decision !== 'pending') {
     throw new HttpError(409, 'not_awaiting_approval', 'Nothing to decide');
   }
   if (ap.method === 'self_second_step') {
-    if (e.user_id !== a.user.id)
+    if (v.e.userId !== a.user.id)
       throw new HttpError(403, 'forbidden', 'Only the requester can confirm');
     if (decision === 'approved' && (parsed as { confirm?: boolean }).confirm !== true) {
       throw new HttpError(422, 'confirmation_required', 'Explicit confirmation is required');
     }
-  } else if (e.viewer_role !== 'owner' && e.viewer_role !== 'admin') {
+  } else if (v.viewerRole !== 'owner' && v.viewerRole !== 'admin') {
     throw new HttpError(403, 'forbidden', 'Only an owner or admin can decide');
   }
   await limitOrThrow(db, `exec:decide:${a.user.id}`, 60, 600);
 
-  const now = Date.now();
   const event: ExecutionEvent = decision === 'approved' ? 'APPROVE' : 'REJECT';
   const next = mapTransition('awaiting_approval', event);
   const reason = decision === 'rejected' ? ((parsed as { reason?: string }).reason ?? null) : null;
-  const stmts: D1PreparedStatement[] = [
-    db
-      .prepare(
-        `UPDATE execution_approvals SET decision = ?1, approver_user_id = ?2, reason = ?3, decided_at = ?4
-         WHERE id = ?5 AND decision = 'pending'`,
-      )
-      .bind(decision, a.user.id, reason, now, ap.id),
-    db
-      .prepare(
-        `UPDATE agent_executions SET status = ?1, finished_at = ?2, updated_at = ?2
-         WHERE id = ?3 AND status = 'awaiting_approval'
-           AND EXISTS (SELECT 1 FROM execution_approvals WHERE id = ?4 AND decision = ?5 AND approver_user_id = ?6 AND decided_at = ?2)`,
-      )
-      .bind(next, now, e.id, ap.id, decision, a.user.id),
-  ];
-  if (decision === 'approved') {
-    const out = parseObject(e.output_json);
-    if (typeof out['content'] !== 'string' || typeof out['mimeType'] !== 'string') {
-      throw new HttpError(409, 'invalid_state');
+  const version =
+    decision === 'approved' ? await loadRunnableVersion(db, v.e.agentVersionId) : null;
+  const updated = await db.tx(async (t) => {
+    const cur = await t.get<ExecutionDoc>(C.executions, v.e.id);
+    const curAp = cur ? latestApproval(cur) : null;
+    // Decisão atômica: só vale se a MESMA aprovação ainda estiver pendente.
+    if (
+      !cur ||
+      cur.status !== 'awaiting_approval' ||
+      curAp?.id !== ap.id ||
+      curAp.decision !== 'pending'
+    ) {
+      throw new HttpError(409, 'conflict', 'Already decided');
     }
-    const version = await loadRunnableVersion(db, e.agent_version_id);
-    stmts.push(
-      artifactInsert(
-        db,
-        e.id,
-        { content: out['content'], mimeType: out['mimeType'] },
-        version?.outputFormat ?? 'text',
-        now,
-        now,
+    const now = Date.now();
+    const doc: ExecutionDoc = {
+      ...cur,
+      status: next,
+      finishedAt: now,
+      updatedAt: now,
+      approvals: cur.approvals.map((x) =>
+        x.id === ap.id ? { ...x, decision, approverUserId: a.user.id, reason, decidedAt: now } : x,
       ),
-    );
-  }
-  const res = await db.batch(stmts);
-  if (res[0]?.meta.changes !== 1 || res[1]?.meta.changes !== 1) {
-    throw new HttpError(409, 'conflict', 'Already decided');
-  }
-  await audit(getDb(db), {
-    action: (decision === 'approved' ? 'execution.approve' : 'execution.reject') as AuditAction,
-    actorUserId: a.user.id,
-    workspaceId: e.workspace_id,
-    targetType: 'execution',
-    targetId: e.id,
-    metadata: { method: ap.method },
+    };
+    if (decision === 'approved') {
+      if (!cur.output) throw new HttpError(409, 'invalid_state');
+      doc.artifacts = [
+        ...cur.artifacts,
+        artifactFor(cur.output, version?.outputFormat ?? 'text', now),
+      ];
+    }
+    t.set(C.executions, cur.id, doc);
+    auditInto(t, {
+      action: (decision === 'approved' ? 'execution.approve' : 'execution.reject') as AuditAction,
+      actorUserId: a.user.id,
+      workspaceId: cur.workspaceId,
+      targetType: 'execution',
+      targetId: cur.id,
+      metadata: { method: ap.method },
+    });
+    return doc;
   });
-  e = await loadExec(db, e.id, a.user.id);
-  return c.json(await buildDetail(db, e, a.user.id));
+  if (decision === 'approved') await convertReferral(db, updated.userId);
+  v = { ...v, e: updated };
+  return c.json(await buildDetail(db, v, a.user.id));
 }
 
 executionsRoutes.post('/:id/approve', (c) => decide(c, 'approved'));
@@ -663,87 +617,93 @@ executionsRoutes.post('/:id/reject', (c) => decide(c, 'rejected'));
 
 executionsRoutes.post('/:id/cancel', async (c) => {
   const a = authOf(c);
-  const db = c.env.DB;
-  const e = await loadExec(db, c.req.param('id'), a.user.id);
-  if (e.user_id !== a.user.id)
+  const db = c.var.db;
+  const v = await loadExec(db, c.req.param('id'), a.user.id);
+  if (v.e.userId !== a.user.id)
     throw new HttpError(403, 'forbidden', 'Only the requester can cancel');
-  const ap = await latestApproval(db, e.id);
-  if (await expireIfStale(db, e, ap))
+  if (await expireIfStale(db, v))
     throw new HttpError(409, 'approval_expired', 'The approval request expired');
-  const next = mapTransition(e.status, 'CANCEL');
-  const now = Date.now();
-  const stmts: D1PreparedStatement[] = [];
-  if (e.status === 'awaiting_approval' && ap?.decision === 'pending') {
-    stmts.push(
-      db
-        .prepare(
-          `UPDATE execution_approvals SET decision = 'rejected', approver_user_id = ?1, reason = 'canceled_by_requester', decided_at = ?2 WHERE id = ?3 AND decision = 'pending'`,
-        )
-        .bind(a.user.id, now, ap.id),
-    );
-  }
-  stmts.push(
-    db
-      .prepare(
-        `UPDATE agent_executions SET status = ?1, finished_at = ?2, updated_at = ?2 WHERE id = ?3 AND status = ?4`,
-      )
-      .bind(next, now, e.id, e.status),
-  );
-  const res = await db.batch(stmts);
-  if (res[res.length - 1]?.meta.changes !== 1)
-    throw new HttpError(409, 'conflict', 'State changed');
-  await audit(getDb(db), {
-    action: 'execution.cancel',
-    actorUserId: a.user.id,
-    workspaceId: e.workspace_id,
-    targetType: 'execution',
-    targetId: e.id,
+  const next = mapTransition(v.e.status, 'CANCEL');
+  const updated = await db.tx(async (t) => {
+    const cur = await t.get<ExecutionDoc>(C.executions, v.e.id);
+    if (!cur || cur.status !== v.e.status) throw new HttpError(409, 'conflict', 'State changed');
+    const now = Date.now();
+    const ap = latestApproval(cur);
+    const doc: ExecutionDoc = {
+      ...cur,
+      status: next,
+      finishedAt: now,
+      updatedAt: now,
+      approvals:
+        cur.status === 'awaiting_approval' && ap?.decision === 'pending'
+          ? cur.approvals.map((x) =>
+              x.id === ap.id
+                ? {
+                    ...x,
+                    decision: 'rejected' as const,
+                    approverUserId: a.user.id,
+                    reason: 'canceled_by_requester',
+                    decidedAt: now,
+                  }
+                : x,
+            )
+          : cur.approvals,
+    };
+    t.set(C.executions, cur.id, doc);
+    auditInto(t, {
+      action: 'execution.cancel',
+      actorUserId: a.user.id,
+      workspaceId: cur.workspaceId,
+      targetType: 'execution',
+      targetId: cur.id,
+    });
+    return doc;
   });
-  return c.json(await buildDetail(db, await loadExec(db, e.id, a.user.id), a.user.id));
+  return c.json(await buildDetail(db, { ...v, e: updated }, a.user.id));
 });
 
 executionsRoutes.post('/:id/retry', async (c) => {
   const a = authOf(c);
-  const db = c.env.DB;
-  let e = await loadExec(db, c.req.param('id'), a.user.id);
-  if (e.user_id !== a.user.id)
+  const db = c.var.db;
+  let v = await loadExec(db, c.req.param('id'), a.user.id);
+  if (v.e.userId !== a.user.id)
     throw new HttpError(403, 'forbidden', 'Only the requester can retry');
-  e = await recoverStale(db, e);
-  const next = mapTransition(e.status, 'RETRY');
-  if (e.agent_status !== 'published')
+  v = await recoverStale(db, v);
+  const pendingStatus = mapTransition(v.e.status, 'RETRY');
+  const agent = await db.get<AgentDoc>(C.agents, v.e.agentId);
+  if (agent?.status !== 'published')
     throw new HttpError(409, 'agent_unavailable', 'The agent is no longer available');
-  const version = await loadRunnableVersion(db, e.agent_version_id);
+  const version = await loadRunnableVersion(db, v.e.agentVersionId);
   if (!version) throw new HttpError(409, 'agent_misconfigured', 'Agent is misconfigured');
-  if (e.attempts >= version.limits.maxAttempts) {
+  if (v.e.attempts >= version.limits.maxAttempts) {
     throw new HttpError(409, 'attempts_exhausted', 'No attempts left', {
       max: version.limits.maxAttempts,
     });
   }
-  const input = executionInputSchema.parse(parseObject(e.input_json));
+  const input = executionInputSchema.parse(v.e.input);
   preflight(c, version, input);
-  await consumeQuotas(db, a.user.id, e.workspace_id);
-  const res = await db
-    .prepare(
-      `UPDATE agent_executions SET status = ?1, updated_at = ?2 WHERE id = ?3 AND status = 'failed'`,
-    )
-    .bind(next, Date.now(), e.id)
-    .run();
-  if (res.meta.changes !== 1) throw new HttpError(409, 'conflict', 'State changed');
-  await audit(getDb(db), {
-    action: 'execution.retry',
-    actorUserId: a.user.id,
-    workspaceId: e.workspace_id,
-    targetType: 'execution',
-    targetId: e.id,
+  await consumeQuotas(db, a.user.id, v.e.workspaceId);
+  const result = await db.tx(async (t) => {
+    const cur = await t.get<ExecutionDoc>(C.executions, v.e.id);
+    if (!cur || cur.status !== 'failed') throw new HttpError(409, 'conflict', 'State changed');
+    const now = Date.now();
+    const run = computeRun(
+      { ...cur, status: pendingStatus, updatedAt: now },
+      version,
+      input,
+      cur.organizationKind,
+    );
+    t.set(C.executions, cur.id, run.doc);
+    recordUsage(t, cur.workspaceId, a.user.id, now);
+    auditInto(t, {
+      action: 'execution.retry',
+      actorUserId: a.user.id,
+      workspaceId: cur.workspaceId,
+      targetType: 'execution',
+      targetId: cur.id,
+    });
+    return run;
   });
-  await runExecution(db, {
-    executionId: e.id,
-    version,
-    input,
-    userId: a.user.id,
-    workspaceId: e.workspace_id,
-    orgKind: e.org_kind,
-  });
-  await convertReferral(db, a.user.id);
-  return c.json(await buildDetail(db, await loadExec(db, e.id, a.user.id), a.user.id));
+  if (result.outcome === 'completed') await convertReferral(db, a.user.id);
+  return c.json(await buildDetail(db, { ...v, e: result.doc }, a.user.id));
 });

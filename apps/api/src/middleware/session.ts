@@ -1,8 +1,7 @@
-import { and, eq, gt, isNull, or } from 'drizzle-orm';
 import type { Context, MiddlewareHandler } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
-import { getDb, type Db } from '../db/client';
-import { sessions, userProfiles, users } from '../db/schema';
+import { C, type SessionDoc, type UserDoc } from '../db/model';
+import type { Reader, Store, Tx, WriteBatch } from '../db/store';
 import type { AppEnv } from '../env';
 import { randomToken, sha256Hex } from '../lib/crypto';
 
@@ -28,103 +27,119 @@ export function clearSessionCookie(c: Context<AppEnv>) {
   deleteCookie(c, SESSION_COOKIE, { path: '/', secure: true });
 }
 
-/** Cria a sessão (apenas o hash do token vai ao banco) e devolve o token em claro para o cookie. */
-export async function newSessionStatement(
-  db: Db,
+/**
+ * Cria a sessão (o documento tem o id = SHA-256 do token; o token em si não é guardado) e devolve
+ * o token em claro para o cookie. A escrita entra no lote/transação do chamador.
+ */
+export async function newSession(
+  t: Tx | WriteBatch,
   userId: string,
   meta: { ipHash: string | null; userAgent: string | null },
 ) {
   const token = randomToken(32);
   const now = Date.now();
   const expiresAt = now + SESSION_TTL_MS;
-  const statement = db.insert(sessions).values({
-    id: crypto.randomUUID(),
+  const hash = await sha256Hex(token);
+  const doc: SessionDoc = {
+    id: hash,
+    sessionId: crypto.randomUUID(),
     userId,
-    tokenHash: await sha256Hex(token),
-    expiresAt,
+    createdAt: now,
     rotatedAt: now,
     lastSeenAt: now,
+    expiresAt,
+    revokedAt: null,
+    successorHash: null,
+    graceUntil: null,
     ipHash: meta.ipHash,
     userAgent: meta.userAgent?.slice(0, 256) ?? null,
-  });
-  return { token, expiresAt, statement };
+  };
+  t.create(C.sessions, hash, doc);
+  return { token, expiresAt, sessionId: doc.sessionId };
 }
+
+const usable = (s: SessionDoc, now: number) =>
+  s.revokedAt === null &&
+  s.expiresAt > now &&
+  (s.successorHash === null || (s.graceUntil ?? 0) > now);
+
+/** Revoga todos os documentos (atual e anteriores) de uma sessão. */
+export async function revokeSession(db: Store, sessionId: string, now = Date.now()) {
+  const docs = await db.query<SessionDoc>(C.sessions, { where: [['sessionId', '==', sessionId]] });
+  await db.commit(
+    docs
+      .filter((d) => d.revokedAt === null)
+      .map((d) => ({
+        kind: 'update' as const,
+        col: C.sessions,
+        id: d.id,
+        patch: { revokedAt: now },
+      })),
+  );
+}
+
+/** Sessões ainda não revogadas de um usuário (para encerrar tudo ao suspender). */
+export const openSessionsOf = (db: Reader, userId: string) =>
+  db.query<SessionDoc>(C.sessions, {
+    where: [
+      ['userId', '==', userId],
+      ['revokedAt', '==', null],
+    ],
+  });
 
 /**
  * Resolve a sessão a partir do cookie e popula c.var.auth (ou null). Não rejeita: quem exige
- * autenticação é `requireAuth`. Faz rotação do token e só escreve no banco quando rotaciona,
- * preservando o orçamento de escritas do D1 free.
+ * autenticação é `requireAuth`. Custa 2 leituras (sessão + usuário) e só escreve ao rotacionar.
  */
 export const sessionMiddleware: MiddlewareHandler<AppEnv> = async (c, next) => {
   c.set('auth', null);
   const token = getCookie(c, SESSION_COOKIE);
   if (!token) return next();
 
-  const db = getDb(c.env.DB);
+  const db = c.var.db;
   const now = Date.now();
   const hash = await sha256Hex(token);
+  const s = await db.get<SessionDoc>(C.sessions, hash);
+  const user = s && usable(s, now) ? await db.get<UserDoc>(C.users, s.userId) : null;
 
-  const [row] = await db
-    .select({
-      sessionId: sessions.id,
-      tokenHash: sessions.tokenHash,
-      rotatedAt: sessions.rotatedAt,
-      userId: users.id,
-      email: users.email,
-      status: users.status,
-      platformRole: users.platformRole,
-      displayName: userProfiles.displayName,
-      locale: userProfiles.locale,
-    })
-    .from(sessions)
-    .innerJoin(users, eq(users.id, sessions.userId))
-    .leftJoin(userProfiles, eq(userProfiles.userId, users.id))
-    .where(
-      and(
-        or(
-          eq(sessions.tokenHash, hash),
-          and(eq(sessions.prevTokenHash, hash), gt(sessions.prevValidUntil, now)),
-        ),
-        isNull(sessions.revokedAt),
-        gt(sessions.expiresAt, now),
-      ),
-    )
-    .limit(1);
-
-  if (!row || row.status !== 'active') {
+  if (!s || !user || user.status !== 'active') {
     // Cookie inválido, expirado, revogado ou usuário suspenso: limpa e segue como anônimo.
     clearSessionCookie(c);
     return next();
   }
 
   c.set('auth', {
-    sessionId: row.sessionId,
+    sessionId: s.sessionId,
+    tokenHash: hash,
     user: {
-      id: row.userId,
-      email: row.email,
-      displayName: row.displayName ?? null,
-      locale: (row.locale as 'en' | 'pt' | 'es' | null) ?? 'en',
-      platformRole: row.platformRole,
+      id: user.id,
+      email: user.email,
+      displayName: user.displayName,
+      locale: user.locale ?? 'en',
+      platformRole: user.platformRole,
     },
   });
 
-  const usedCurrentToken = row.tokenHash === hash;
-  if (usedCurrentToken && now - row.rotatedAt > ROTATE_AFTER_MS) {
+  if (s.successorHash === null && now - s.rotatedAt > ROTATE_AFTER_MS) {
     const newToken = randomToken(32);
     const newHash = await sha256Hex(newToken);
-    // Rotação otimista: só vale se ninguém rotacionou antes (WHERE token_hash = hash atual).
-    const result = await db
-      .update(sessions)
-      .set({
-        prevTokenHash: hash,
-        prevValidUntil: now + PREV_TOKEN_GRACE_MS,
-        tokenHash: newHash,
+    // Rotação otimista: só vale se ninguém rotacionou antes (relido dentro da transação).
+    const rotated = await db.tx(async (t) => {
+      const cur = await t.get<SessionDoc>(C.sessions, hash);
+      if (!cur || cur.successorHash !== null || !usable(cur, now)) return false;
+      t.create(C.sessions, newHash, {
+        ...cur,
+        id: newHash,
         rotatedAt: now,
         lastSeenAt: now,
-      })
-      .where(and(eq(sessions.id, row.sessionId), eq(sessions.tokenHash, hash)))
-      .run();
-    if (result.meta.changes > 0) {
+        successorHash: null,
+        graceUntil: null,
+      });
+      t.update(C.sessions, hash, { successorHash: newHash, graceUntil: now + PREV_TOKEN_GRACE_MS });
+      return true;
+    });
+    if (rotated) {
+      c.set('auth', { ...c.var.auth!, tokenHash: newHash });
       setSessionCookie(c, newToken, now + SESSION_TTL_MS);
     }
   }

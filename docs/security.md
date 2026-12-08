@@ -9,7 +9,7 @@
 | CSRF        | SameSite=Lax **e** verificação de `Origin` (igual à origem da requisição ou a `APP_ORIGINS`); sem `Origin`, exige `Sec-Fetch-Site` `same-origin`/`none`; `Content-Type: application/json` obrigatório (415) |
 | Anti-bot    | Turnstile no cadastro/login; sem configuração em produção ⇒ 503 (fail-closed); falha de rede na verificação ⇒ recusa                                                                                        |
 | Autorização | Consultas sempre a partir do usuário da sessão; não-membro ⇒ 404; `requireRole`                                                                                                                             |
-| Abuso       | Rate limit por IP e por e-mail (D1), caps globais diários, limite de tamanho de corpo (413)                                                                                                                 |
+| Abuso       | Rate limit por IP e por e-mail (Firestore), caps globais diários, limite de tamanho de corpo (413)                                                                                                          |
 | Segredos    | Nenhum segredo no frontend, em `localStorage` ou no repositório. `.dev.vars` ignorado pelo git; testes geram segredos aleatórios a cada execução                                                            |
 | Cabeçalhos  | API: `nosniff`, `no-store`, `CSP default-src 'none'`, HSTS, `Referrer-Policy: no-referrer`, CORP same-origin. Web (`_headers`): CSP sem `unsafe-inline`, `frame-ancestors 'none'`                           |
 | Erros       | Validação devolve só caminho e código do campo, nunca valores                                                                                                                                               |
@@ -33,9 +33,9 @@
 | XSS                        | Nome, descrição e comentários são renderizados como texto pelo React; o CSP `script-src 'self'` e `style-src 'self'` continua válido (nenhum estilo inline foi adicionado) |
 | Autorização                | Instalar exige ser membro do workspace (404 caso contrário); desinstalar/favoritar/avaliar escopam sempre pelo usuário da sessão                                           |
 | Integridade das avaliações | Qualificação (instalação + execução concluída ≤ 90 dias) validada no servidor; a UI só reflete a resposta                                                                  |
-| Abuso                      | Escritas do marketplace limitadas a 60 por 10 min por usuário (D1, mesma técnica do login); CSRF por Origin em todo método com efeito colateral                            |
+| Abuso                      | Escritas do marketplace limitadas a 60 por 10 min por usuário (Firestore, mesma técnica do login); CSRF por Origin em todo método com efeito colateral                     |
 
-Riscos conhecidos: leituras públicas não têm rate limit próprio (uma escrita por leitura queimaria o orçamento do D1); o teto de 100.000 requisições/dia do Workers é a barreira. Cada listagem lê poucas linhas indexadas, bem abaixo dos 5 milhões de leituras/dia do D1.
+Riscos conhecidos: leituras públicas não têm rate limit próprio (uma escrita por leitura queimaria o orçamento); o catálogo custa 1 leitura do índice + categorias por visita, mas a cota de 50.000 leituras/dia do Firestore é a barreira real (ver free-tier-limits §8).
 
 ## Agentes e execução (Fase 3)
 
@@ -66,8 +66,16 @@ Riscos conhecidos: leituras públicas não têm rate limit próprio (uma escrita
 ## Fase 6 — Administração
 
 - Todas as rotas `/api/admin/*` passam por `requireAuth` + `requirePlatformAdmin` (401 sem sessão, 403 sem papel). O link do menu e a rota `/admin` no front são só conveniência; a decisão é sempre do servidor.
-- O papel admin é gravado apenas por SQL via Wrangler (credencial Cloudflare do operador). Nenhum endpoint o concede; o cadastro ignora o campo.
+- O papel admin é gravado apenas direto no banco (console do Firestore, com a conta Google do operador). Nenhum endpoint o concede; o cadastro ignora o campo.
 - Ações de escrita do admin têm rate limit (`admin:write:<uid>`, 300/10 min) e são auditadas (`admin.*`); metadados de auditoria rejeitam chaves sensíveis. Listagens nunca retornam hash de senha, tokens ou segredos.
 - Admins e a própria conta não podem ser suspensos pelo painel (409 `admin_protected` / `self_action`). Suspender usuário revoga todas as sessões.
 - `monetization_enabled` não pode ser ligada (422 `flag_locked`).
 - Denúncias: autenticadas, rate limit, uma por usuário/agente; detalhes são texto puro (React escapa na exibição).
+
+## ADR 0007 — Firestore
+
+- **Sem acesso de cliente ao banco:** `firestore.rules` nega tudo; a `apiKey` web do Firebase é pública e não abre nada. Só o Worker acessa, com a service account (papel mínimo _Cloud Datastore User_).
+- **Credencial:** `FIREBASE_SERVICE_ACCOUNT` só como `wrangler secret`. Nunca em `.dev.vars` versionado, no frontend, em log ou em auditoria. Se vazar, revogue a chave no Google Cloud (IAM → Contas de serviço → Chaves) e gere outra.
+- **Falha fechada:** sem credencial, ou com backend `memory` em produção, a API responde 503 e não grava nada. As rotas de fixture `/__dev` só existem com `DATA_BACKEND=memory` **e** `ENVIRONMENT=development`.
+- **Ids vindos da URL** são validados (`isSafeId`) antes de virar id de documento: sem `/`, `..` ou `__x__`.
+- **Integridade:** sem FK, CHECK ou UNIQUE no banco. A unicidade é garantida por travas com pré-condição; as transições por transação com releitura; os tipos e enums pela validação Zod. Os testes em `test/schema.test.ts` fixam essas garantias.

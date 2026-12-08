@@ -1,21 +1,22 @@
 import { attributeSignup } from '../lib/growth';
 import { loginSchema, signupSchema, type MeResponse } from '@agenthub/shared';
-import { eq } from 'drizzle-orm';
 import { Hono, type Context } from 'hono';
 import { customAlphabet } from 'nanoid';
-import { getDb } from '../db/client';
 import {
-  featureFlags,
-  organizationMembers,
-  organizations,
-  sessions,
-  userProfiles,
-  users,
-  workspaceMembers,
-  workspaces,
-} from '../db/schema';
+  C,
+  orgMemberId,
+  uniqueId,
+  wsMemberId,
+  type OrganizationDoc,
+  type OrgMemberDoc,
+  type UserDoc,
+  type WorkspaceDoc,
+  type WsMemberDoc,
+} from '../db/model';
+import { AlreadyExistsError, WriteBatch } from '../db/store';
 import type { AppEnv } from '../env';
-import { audit, auditStatement } from '../lib/audit';
+import { audit, auditInto } from '../lib/audit';
+import { flagEnabled } from '../lib/flags';
 import { DUMMY_PASSWORD_HASH, hashPassword, verifyPassword } from '../lib/crypto';
 import { HttpError, parseJson } from '../lib/http';
 import { loadMemberships } from '../lib/memberships';
@@ -23,7 +24,12 @@ import { rateLimit } from '../lib/rate-limit';
 import { anonymize, clientIp } from '../lib/request';
 import { turnstileState, verifyTurnstile } from '../lib/turnstile';
 import { requireAuth } from '../middleware/authz';
-import { clearSessionCookie, newSessionStatement, setSessionCookie } from '../middleware/session';
+import {
+  clearSessionCookie,
+  newSession,
+  revokeSession,
+  setSessionCookie,
+} from '../middleware/session';
 
 export const authRoutes = new Hono<AppEnv>();
 
@@ -55,7 +61,7 @@ async function enforce(
   windowSec: number,
   code = 'rate_limited',
 ) {
-  const result = await rateLimit(c.env.DB, key, limit, windowSec);
+  const result = await rateLimit(c.var.db, key, limit, windowSec);
   if (!result.allowed) {
     throw new HttpError(429, code, 'Too many requests', undefined, {
       'Retry-After': String(result.retryAfterSec),
@@ -81,29 +87,14 @@ function numberVar(value: string, fallback: number): number {
   return Number.isFinite(n) && n > 0 ? n : fallback;
 }
 
-function isUniqueViolation(err: unknown): boolean {
-  let current: unknown = err;
-  for (let depth = 0; depth < 4 && current; depth++) {
-    const message = current instanceof Error ? current.message : String(current);
-    if (message.includes('UNIQUE constraint failed')) return true;
-    current = current instanceof Error ? (current as Error & { cause?: unknown }).cause : null;
-  }
-  return false;
-}
-
 // ------------------------------------------------------------------ cadastro
 
 authRoutes.post('/signup', async (c) => {
   const pepper = requirePepper(c);
-  const db = getDb(c.env.DB);
+  const db = c.var.db;
   const input = await parseJson(c, signupSchema);
 
-  const [flag] = await db
-    .select({ enabled: featureFlags.enabled })
-    .from(featureFlags)
-    .where(eq(featureFlags.key, 'signup_open'))
-    .limit(1);
-  if (c.env.SIGNUP_OPEN !== 'true' || flag?.enabled !== 1) {
+  if (c.env.SIGNUP_OPEN !== 'true' || !(await flagEnabled(db, 'signup_open', false))) {
     throw new HttpError(503, 'signup_closed', 'Sign-up is currently closed');
   }
 
@@ -126,59 +117,110 @@ authRoutes.post('/signup', async (c) => {
   );
   await checkAntiBot(c, input.turnstileToken);
 
-  const [existing] = await db
-    .select({ id: users.id })
-    .from(users)
-    .where(eq(users.email, input.email))
-    .limit(1);
-  if (existing) throw new HttpError(409, 'email_taken', 'Email already registered');
+  if (await db.get(C.uniques, uniqueId('email', input.email))) {
+    throw new HttpError(409, 'email_taken', 'Email already registered');
+  }
 
   const passwordHash = await hashPassword(input.password, pepper);
 
+  const now = Date.now();
   const userId = crypto.randomUUID();
   const organizationId = crypto.randomUUID();
   const workspaceId = crypto.randomUUID();
   const displayName = input.displayName ?? input.email.split('@')[0] ?? 'user';
-  const session = await newSessionStatement(db, userId, {
+
+  const user: UserDoc = {
+    id: userId,
+    email: input.email,
+    passwordHash,
+    platformRole: 'user',
+    status: 'active',
+    emailVerifiedAt: null,
+    lastLoginAt: null,
+    createdAt: now,
+    updatedAt: now,
+    displayName,
+    locale: input.locale,
+    bio: null,
+    handle: null,
+    profilePublic: false,
+  };
+  const org: OrganizationDoc = {
+    id: organizationId,
+    name: displayName,
+    slug: `u-${slugId()}`,
+    kind: 'personal',
+    ownerUserId: userId,
+    createdAt: now,
+    updatedAt: now,
+  };
+  const orgMember: OrgMemberDoc = {
+    id: orgMemberId(organizationId, userId),
+    organizationId,
+    userId,
+    role: 'owner',
+    createdAt: now,
+    updatedAt: now,
+  };
+  const ws: WorkspaceDoc = {
+    id: workspaceId,
+    organizationId,
+    organizationName: displayName,
+    organizationKind: 'personal',
+    name: 'Personal',
+    slug: 'personal',
+    createdAt: now,
+    updatedAt: now,
+  };
+  const wsMember: WsMemberDoc = {
+    id: wsMemberId(workspaceId, userId),
+    workspaceId,
+    userId,
+    userEmail: input.email,
+    role: 'owner',
+    workspaceName: ws.name,
+    workspaceCreatedAt: now,
+    organizationId,
+    organizationName: displayName,
+    organizationKind: 'personal',
+    quotaPerDay: null,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  // Um único commit: ou cria tudo, ou nada. A trava de e-mail garante unicidade sob concorrência.
+  const batch = new WriteBatch()
+    .create(C.uniques, uniqueId('email', input.email), {
+      id: uniqueId('email', input.email),
+      ref: userId,
+      createdAt: now,
+    })
+    .create(C.users, userId, user)
+    .create(C.organizations, organizationId, org)
+    .create(C.orgMembers, orgMember.id, orgMember)
+    .create(C.workspaces, workspaceId, ws)
+    .create(C.wsMembers, wsMember.id, wsMember);
+  const session = await newSession(batch, userId, {
     ipHash,
     userAgent: c.req.header('user-agent') ?? null,
   });
-
+  auditInto(batch, {
+    action: 'auth.signup',
+    actorUserId: userId,
+    workspaceId,
+    ipHash,
+    metadata: { locale: input.locale },
+  });
   try {
-    // Uma única transação (batch do D1): ou cria tudo, ou nada.
-    await db.batch([
-      db.insert(users).values({ id: userId, email: input.email, passwordHash }),
-      db.insert(userProfiles).values({ userId, displayName, locale: input.locale }),
-      db.insert(organizations).values({
-        id: organizationId,
-        name: displayName,
-        slug: `u-${slugId()}`,
-        kind: 'personal',
-        ownerUserId: userId,
-      }),
-      db.insert(organizationMembers).values({ organizationId, userId, role: 'owner' }),
-      db.insert(workspaces).values({
-        id: workspaceId,
-        organizationId,
-        name: 'Personal',
-        slug: 'personal',
-      }),
-      db.insert(workspaceMembers).values({ workspaceId, userId, role: 'owner' }),
-      session.statement,
-      auditStatement(db, {
-        action: 'auth.signup',
-        actorUserId: userId,
-        workspaceId,
-        ipHash,
-        metadata: { locale: input.locale },
-      }),
-    ]);
+    await db.commit(batch.writes);
   } catch (err) {
-    if (isUniqueViolation(err)) throw new HttpError(409, 'email_taken', 'Email already registered');
+    if (err instanceof AlreadyExistsError) {
+      throw new HttpError(409, 'email_taken', 'Email already registered');
+    }
     throw err;
   }
 
-  await attributeSignup(c.env.DB, userId, input.referralCode);
+  await attributeSignup(db, userId, input.referralCode);
   setSessionCookie(c, session.token, session.expiresAt);
   const body: MeResponse = {
     user: {
@@ -188,7 +230,16 @@ authRoutes.post('/signup', async (c) => {
       locale: input.locale,
       platformRole: 'user',
     },
-    memberships: await loadMemberships(db, userId),
+    memberships: [
+      {
+        organizationId,
+        organizationName: displayName,
+        organizationKind: 'personal',
+        workspaceId,
+        workspaceName: ws.name,
+        role: 'owner',
+      },
+    ],
   };
   return c.json(body, 201);
 });
@@ -197,7 +248,7 @@ authRoutes.post('/signup', async (c) => {
 
 authRoutes.post('/login', async (c) => {
   const pepper = requirePepper(c);
-  const db = getDb(c.env.DB);
+  const db = c.var.db;
   const input = await parseJson(c, loginSchema);
 
   const ip = clientIp(c);
@@ -225,20 +276,10 @@ authRoutes.post('/login', async (c) => {
   );
   await checkAntiBot(c, input.turnstileToken);
 
-  const [user] = await db
-    .select({
-      id: users.id,
-      email: users.email,
-      passwordHash: users.passwordHash,
-      status: users.status,
-      platformRole: users.platformRole,
-      displayName: userProfiles.displayName,
-      locale: userProfiles.locale,
-    })
-    .from(users)
-    .leftJoin(userProfiles, eq(userProfiles.userId, users.id))
-    .where(eq(users.email, input.email))
-    .limit(1);
+  const [user] = await db.query<UserDoc>(C.users, {
+    where: [['email', '==', input.email]],
+    limit: 1,
+  });
 
   // Sempre executa um PBKDF2, existindo a conta ou não, para não revelar contas pelo tempo.
   const valid = await verifyPassword(
@@ -257,26 +298,22 @@ authRoutes.post('/login', async (c) => {
     throw new HttpError(401, 'invalid_credentials', 'Invalid email or password');
   }
 
-  const session = await newSessionStatement(db, user.id, {
+  const now = Date.now();
+  const batch = new WriteBatch().update(C.users, user.id, { lastLoginAt: now, updatedAt: now });
+  const session = await newSession(batch, user.id, {
     ipHash,
     userAgent: c.req.header('user-agent') ?? null,
   });
-  await db.batch([
-    session.statement,
-    db
-      .update(users)
-      .set({ lastLoginAt: Date.now(), updatedAt: Date.now() })
-      .where(eq(users.id, user.id)),
-    auditStatement(db, { action: 'auth.login', actorUserId: user.id, ipHash }),
-  ]);
+  auditInto(batch, { action: 'auth.login', actorUserId: user.id, ipHash });
+  await db.commit(batch.writes);
 
   setSessionCookie(c, session.token, session.expiresAt);
-  const locale = (user.locale as 'en' | 'pt' | 'es' | null) ?? 'en';
+  const locale = user.locale ?? 'en';
   const body: MeResponse = {
     user: {
       id: user.id,
       email: user.email,
-      displayName: user.displayName ?? null,
+      displayName: user.displayName,
       locale,
       platformRole: user.platformRole,
     },
@@ -290,16 +327,13 @@ authRoutes.post('/login', async (c) => {
 authRoutes.post('/logout', async (c) => {
   const auth = c.var.auth;
   if (auth) {
-    const db = getDb(c.env.DB);
     const ip = clientIp(c);
-    await db.batch([
-      db.update(sessions).set({ revokedAt: Date.now() }).where(eq(sessions.id, auth.sessionId)),
-      auditStatement(db, {
-        action: 'auth.logout',
-        actorUserId: auth.user.id,
-        ipHash: ip ? await anonymize(c, 'ip', ip) : null,
-      }),
-    ]);
+    await revokeSession(c.var.db, auth.sessionId);
+    await audit(c.var.db, {
+      action: 'auth.logout',
+      actorUserId: auth.user.id,
+      ipHash: ip ? await anonymize(c, 'ip', ip) : null,
+    });
   }
   clearSessionCookie(c);
   return c.body(null, 204);
@@ -312,7 +346,7 @@ authRoutes.get('/me', requireAuth, async (c) => {
   if (!auth) throw new Error('unreachable');
   const body: MeResponse = {
     user: auth.user,
-    memberships: await loadMemberships(getDb(c.env.DB), auth.user.id),
+    memberships: await loadMemberships(c.var.db, auth.user.id),
   };
   return c.json(body);
 });

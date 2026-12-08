@@ -5,7 +5,7 @@ import { PREV_TOKEN_GRACE_MS, ROTATE_AFTER_MS, SESSION_COOKIE } from '../src/mid
 import {
   STRONG_PASSWORD,
   call,
-  db,
+  clearCounter,
   devEnv,
   enforcedEnv,
   rawSessionSetCookie,
@@ -13,7 +13,14 @@ import {
   signup,
   uniqueEmail,
   uniqueIp,
+  findDoc,
+  findDocs,
+  patchDoc,
+  patchSessions,
+  store,
+  userByEmail,
 } from './helpers';
+import { C, type AuditDoc, type SessionDoc } from '../src/db/model';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -55,24 +62,19 @@ describe('cadastro', () => {
   it('o token de sessão NÃO é guardado em claro: só o SHA-256', async () => {
     const { res, email } = await signup();
     const token = tokenOf(sessionCookieOf(res) ?? '');
-    const row = await db()
-      .prepare(
-        'SELECT s.token_hash FROM sessions s JOIN users u ON u.id = s.user_id WHERE u.email = ?1',
-      )
-      .bind(email)
-      .first<{ token_hash: string }>();
-    expect(row?.token_hash).not.toBe(token);
-    expect(row?.token_hash).toBe(await sha256Hex(token));
+    const uid = (await userByEmail(email)).id;
+    const row = findDoc<SessionDoc>(C.sessions, (d) => d.userId === uid);
+    expect(row?.id).toMatch(/^[0-9a-f]{64}$/);
+    expect(row?.id).not.toBe(token);
+    expect(JSON.stringify(store().dump(C.sessions))).not.toContain(token);
+    expect(row?.id).toBe(await sha256Hex(token));
   });
 
   it('a senha é guardada como hash PBKDF2, nunca em claro', async () => {
     const { email } = await signup();
-    const row = await db()
-      .prepare('SELECT password_hash FROM users WHERE email = ?1')
-      .bind(email)
-      .first<{ password_hash: string }>();
-    expect(row?.password_hash.startsWith('pbkdf2-sha256$')).toBe(true);
-    expect(row?.password_hash).not.toContain(STRONG_PASSWORD);
+    const row = await userByEmail(email);
+    expect(row.passwordHash.startsWith('pbkdf2-sha256$')).toBe(true);
+    expect(row.passwordHash).not.toContain(STRONG_PASSWORD);
   });
 
   it('rejeita e-mail repetido (409), inclusive com maiúsculas', async () => {
@@ -124,7 +126,7 @@ describe('cadastro', () => {
   it('cap global diário recusa com erro claro (sem estourar o free tier)', async () => {
     const env = { ...devEnv(), GLOBAL_SIGNUPS_PER_DAY: '1' };
     // O contador global é por dia UTC e compartilhado entre testes: zera para ser determinístico.
-    await db().prepare("DELETE FROM rate_limit_counters WHERE key = 'global:signup'").run();
+    await clearCounter('global:signup');
     const first = await call('/api/auth/signup', {
       body: { email: uniqueEmail(), password: STRONG_PASSWORD },
       env,
@@ -138,7 +140,7 @@ describe('cadastro', () => {
     expect(((await second.json()) as { error: { code: string } }).error.code).toBe(
       'capacity_reached',
     );
-    await db().prepare("DELETE FROM rate_limit_counters WHERE key = 'global:signup'").run();
+    await clearCounter('global:signup');
   });
 
   it('falha fechada se o pepper não estiver configurado', async () => {
@@ -151,7 +153,7 @@ describe('cadastro', () => {
   });
 
   it('respeita a flag signup_open', async () => {
-    await db().prepare("UPDATE feature_flags SET enabled = 0 WHERE key = 'signup_open'").run();
+    await patchDoc(C.flags, 'signup_open', { enabled: false });
     try {
       const res = await call('/api/auth/signup', {
         body: { email: uniqueEmail(), password: STRONG_PASSWORD },
@@ -159,7 +161,7 @@ describe('cadastro', () => {
       expect(res.status).toBe(503);
       expect(((await res.json()) as { error: { code: string } }).error.code).toBe('signup_closed');
     } finally {
-      await db().prepare("UPDATE feature_flags SET enabled = 1 WHERE key = 'signup_open'").run();
+      await patchDoc(C.flags, 'signup_open', { enabled: true });
     }
   });
 });
@@ -204,7 +206,7 @@ describe('login / sessão / logout', () => {
 
   it('conta suspensa não loga e perde a sessão existente', async () => {
     const { email, cookie } = await signup();
-    await db().prepare("UPDATE users SET status = 'suspended' WHERE email = ?1").bind(email).run();
+    await patchDoc(C.users, (await userByEmail(email)).id, { status: 'suspended' });
     const login = await call('/api/auth/login', { body: { email, password: STRONG_PASSWORD } });
     expect(login.status).toBe(401);
     const me = await call('/api/auth/me', { cookie: cookie ?? '' });
@@ -228,33 +230,20 @@ describe('login / sessão / logout', () => {
 
   it('sessão expirada não vale', async () => {
     const { email, cookie } = await signup();
-    await db()
-      .prepare(
-        'UPDATE sessions SET expires_at = ?1 WHERE user_id = (SELECT id FROM users WHERE email = ?2)',
-      )
-      .bind(Date.now() - 1000, email)
-      .run();
+    await patchSessions((await userByEmail(email)).id, { expiresAt: Date.now() - 1000 });
     expect((await call('/api/auth/me', { cookie: cookie ?? '' })).status).toBe(401);
   });
 
   it('rotaciona o token após o intervalo; o antigo vale só durante a janela de tolerância', async () => {
     const { email, cookie: first } = await signup();
-    const userId = (
-      await db()
-        .prepare('SELECT id FROM users WHERE email = ?1')
-        .bind(email)
-        .first<{ id: string }>()
-    )?.id;
+    const userId = (await userByEmail(email)).id;
 
     // Sem rotação enquanto a sessão é recente.
     const fresh = await call('/api/auth/me', { cookie: first ?? '' });
     expect(rawSessionSetCookie(fresh)).toBeUndefined();
 
     // Envelhece a sessão além do intervalo de rotação.
-    await db()
-      .prepare('UPDATE sessions SET rotated_at = ?1 WHERE user_id = ?2')
-      .bind(Date.now() - ROTATE_AFTER_MS - 5000, userId)
-      .run();
+    await patchSessions(userId, { rotatedAt: Date.now() - ROTATE_AFTER_MS - 5000 });
     const rotated = await call('/api/auth/me', { cookie: first ?? '' });
     expect(rotated.status).toBe(200);
     const second = sessionCookieOf(rotated);
@@ -266,26 +255,19 @@ describe('login / sessão / logout', () => {
     expect((await call('/api/auth/me', { cookie: first ?? '' })).status).toBe(200);
 
     // ...e deixa de funcionar depois dela.
-    await db()
-      .prepare('UPDATE sessions SET prev_valid_until = ?1 WHERE user_id = ?2')
-      .bind(Date.now() - PREV_TOKEN_GRACE_MS, userId)
-      .run();
+    await patchSessions(
+      userId,
+      { graceUntil: Date.now() - PREV_TOKEN_GRACE_MS },
+      (d) => d.successorHash !== null,
+    );
     expect((await call('/api/auth/me', { cookie: first ?? '' })).status).toBe(401);
     expect((await call('/api/auth/me', { cookie: second ?? '' })).status).toBe(200);
   });
 
   it('o token antigo não consegue rotacionar de novo (evita corrente de tokens)', async () => {
     const { email, cookie: first } = await signup();
-    const userId = (
-      await db()
-        .prepare('SELECT id FROM users WHERE email = ?1')
-        .bind(email)
-        .first<{ id: string }>()
-    )?.id;
-    await db()
-      .prepare('UPDATE sessions SET rotated_at = ?1 WHERE user_id = ?2')
-      .bind(Date.now() - ROTATE_AFTER_MS - 5000, userId)
-      .run();
+    const userId = (await userByEmail(email)).id;
+    await patchSessions(userId, { rotatedAt: Date.now() - ROTATE_AFTER_MS - 5000 });
     await call('/api/auth/me', { cookie: first ?? '' }); // rotaciona
     const again = await call('/api/auth/me', { cookie: first ?? '' }); // token antigo, na tolerância
     expect(again.status).toBe(200);
@@ -489,13 +471,8 @@ describe('cabeçalhos de segurança e auditoria', () => {
     await call('/api/auth/login', { body: { email, password: STRONG_PASSWORD } });
     await call('/api/auth/logout', { method: 'POST', cookie: cookie ?? '' });
 
-    const rows = await db()
-      .prepare(
-        `SELECT a.action, a.metadata_json, a.ip_hash FROM audit_logs a
-         JOIN users u ON u.id = a.actor_user_id WHERE u.email = ?1`,
-      )
-      .bind(email)
-      .all<{ action: string; metadata_json: string | null; ip_hash: string | null }>();
+    const uid = (await userByEmail(email)).id;
+    const rows = { results: findDocs<AuditDoc>(C.audit, (d) => d.actorUserId === uid) };
     const actions = rows.results.map((r) => r.action);
     for (const expected of ['auth.signup', 'auth.login_failed', 'auth.login', 'auth.logout']) {
       expect(actions).toContain(expected);
@@ -504,7 +481,7 @@ describe('cabeçalhos de segurança e auditoria', () => {
     expect(dump).not.toContain(STRONG_PASSWORD);
     expect(dump).not.toMatch(/pbkdf2/i);
     // O IP é guardado só como HMAC (32 hex), nunca em claro.
-    for (const r of rows.results) if (r.ip_hash) expect(r.ip_hash).toMatch(/^[0-9a-f]{32}$/);
+    for (const r of rows.results) if (r.ipHash) expect(r.ipHash).toMatch(/^[0-9a-f]{32}$/);
   });
 
   it('metadados de auditoria rejeitam chaves que sugerem segredo', () => {

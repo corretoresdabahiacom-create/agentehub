@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { call, db, signup } from './helpers';
+import { C } from '../src/db/model';
+import {
+  addMemberDirect,
+  call,
+  memberDocId,
+  patchDoc,
+  signup,
+  store,
+  userByEmail,
+} from './helpers';
 
 interface Membership {
   workspaceId: string;
@@ -16,12 +25,7 @@ async function workspaceOf(cookie: string): Promise<string> {
 }
 
 async function userId(email: string): Promise<string> {
-  const row = await db()
-    .prepare('SELECT id FROM users WHERE email = ?1')
-    .bind(email)
-    .first<{ id: string }>();
-  if (!row) throw new Error('usuário não encontrado');
-  return row.id;
+  return (await userByEmail(email)).id;
 }
 
 describe('autorização e isolamento entre workspaces', () => {
@@ -76,12 +80,7 @@ describe('autorização e isolamento entre workspaces', () => {
     const ws = await workspaceOf(owner.cookie ?? '');
     const guestId = await userId(guest.email);
 
-    await db()
-      .prepare(
-        "INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?1, ?2, 'member')",
-      )
-      .bind(ws, guestId)
-      .run();
+    await addMemberDirect(ws, guestId, 'member');
 
     // O convidado agora é membro (vê o workspace) mas sem privilégio de administração.
     expect((await call(`/api/workspaces/${ws}`, { cookie: guest.cookie ?? '' })).status).toBe(200);
@@ -89,12 +88,7 @@ describe('autorização e isolamento entre workspaces', () => {
       (await call(`/api/workspaces/${ws}/members`, { cookie: guest.cookie ?? '' })).status,
     ).toBe(403);
 
-    await db()
-      .prepare(
-        "UPDATE workspace_members SET role = 'admin' WHERE workspace_id = ?1 AND user_id = ?2",
-      )
-      .bind(ws, guestId)
-      .run();
+    await patchDoc(C.wsMembers, memberDocId(ws, guestId), { role: 'admin' });
     const asAdmin = await call(`/api/workspaces/${ws}/members`, { cookie: guest.cookie ?? '' });
     expect(asAdmin.status).toBe(200);
     expect(((await asAdmin.json()) as { members: unknown[] }).members).toHaveLength(2);
@@ -109,17 +103,9 @@ describe('autorização e isolamento entre workspaces', () => {
     const guest = await signup();
     const ws = await workspaceOf(owner.cookie ?? '');
     const guestId = await userId(guest.email);
-    await db()
-      .prepare(
-        "INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?1, ?2, 'member')",
-      )
-      .bind(ws, guestId)
-      .run();
+    await addMemberDirect(ws, guestId, 'member');
     expect((await call(`/api/workspaces/${ws}`, { cookie: guest.cookie ?? '' })).status).toBe(200);
-    await db()
-      .prepare('DELETE FROM workspace_members WHERE workspace_id = ?1 AND user_id = ?2')
-      .bind(ws, guestId)
-      .run();
+    await store().commit([{ kind: 'delete', col: C.wsMembers, id: memberDocId(ws, guestId) }]);
     expect((await call(`/api/workspaces/${ws}`, { cookie: guest.cookie ?? '' })).status).toBe(404);
   });
 

@@ -1,6 +1,18 @@
 import { env as workerEnv } from 'cloudflare:workers';
 import app from '../src/index';
 import type { Bindings } from '../src/env';
+import { memoryStore } from '../src/db';
+import type { MemoryStore } from '../src/db/memory-store';
+import {
+  C,
+  wsMemberId,
+  type RateLimitDoc,
+  type SessionDoc,
+  type UserDoc,
+  type WorkspaceDoc,
+  type WsMemberDoc,
+} from '../src/db/model';
+import type { Data, Patch } from '../src/db/store';
 import { SESSION_COOKIE } from '../src/middleware/session';
 
 const base = workerEnv as unknown as Bindings;
@@ -15,7 +27,25 @@ export const devEnv = (): Bindings => ({
   TURNSTILE_MODE: 'disabled_dev',
 });
 
-export const db = (): D1Database => base.DB;
+/** Store em memória usado pela API nos testes (mesma instância do Worker de teste). */
+export const store = (): MemoryStore => memoryStore();
+
+/** Primeiro documento de `col` que satisfaz `pred` (varredura em memória: só para testes). */
+export function findDoc<T extends Data>(col: string, pred: (d: T) => boolean): T | undefined {
+  return (store().dump(col) as T[]).find(pred);
+}
+export function findDocs<T extends Data>(col: string, pred: (d: T) => boolean = () => true): T[] {
+  return (store().dump(col) as T[]).filter(pred);
+}
+/** Aplica um patch direto no documento (fixture), sem passar pela API. */
+export async function patchDoc(col: string, id: string, patch: Patch): Promise<void> {
+  await store().commit([{ kind: 'update', col, id, patch }]);
+}
+export async function userByEmail(email: string): Promise<UserDoc> {
+  const u = findDoc<UserDoc>(C.users, (x) => x.email === email);
+  if (!u) throw new Error(`user not found: ${email}`);
+  return u;
+}
 
 let counter = 0;
 /** IP único por chamada: isola contadores de rate limit entre testes. */
@@ -82,4 +112,51 @@ export async function signup(
     ip,
   });
   return { res, email, ip, cookie: sessionCookieOf(res) };
+}
+
+/** Inclui um membro direto no banco (fixture), com os dados repetidos do workspace. */
+export async function addMemberDirect(
+  workspaceId: string,
+  userId: string,
+  role: 'owner' | 'admin' | 'member' = 'member',
+): Promise<void> {
+  const ws = findDoc<WorkspaceDoc>(C.workspaces, (w) => w.id === workspaceId);
+  const user = findDoc<UserDoc>(C.users, (u) => u.id === userId);
+  if (!ws || !user) throw new Error('workspace/usuário inexistente');
+  const now = Date.now();
+  const doc: WsMemberDoc = {
+    id: wsMemberId(workspaceId, userId),
+    workspaceId,
+    userId,
+    userEmail: user.email,
+    role,
+    workspaceName: ws.name,
+    workspaceCreatedAt: ws.createdAt,
+    organizationId: ws.organizationId,
+    organizationName: ws.organizationName,
+    organizationKind: ws.organizationKind,
+    quotaPerDay: null,
+    createdAt: now,
+    updatedAt: now,
+  };
+  await store().commit([{ kind: 'create', col: C.wsMembers, id: doc.id, data: doc }]);
+}
+export const memberDocId = wsMemberId;
+
+/** Altera os documentos de sessão de um usuário (fixture de expiração/rotação). */
+export async function patchSessions(
+  userId: string,
+  patch: Patch,
+  only: (d: SessionDoc) => boolean = () => true,
+): Promise<void> {
+  const docs = findDocs<SessionDoc>(C.sessions, (d) => d.userId === userId && only(d));
+  await store().commit(
+    docs.map((d) => ({ kind: 'update' as const, col: C.sessions, id: d.id, patch })),
+  );
+}
+
+/** Apaga as janelas de um contador de rate limit (fixture). */
+export async function clearCounter(key: string): Promise<void> {
+  const docs = findDocs<RateLimitDoc>(C.rateLimits, (d) => d.key === key);
+  await store().commit(docs.map((d) => ({ kind: 'delete' as const, col: C.rateLimits, id: d.id })));
 }
